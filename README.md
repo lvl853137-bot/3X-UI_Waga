@@ -1,9 +1,9 @@
 <div align="center">
 
 <!-- Обложка проекта -->
-<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.6.0" width="920" style="border-radius: 14px;" />
+<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.6.1" width="920" style="border-radius: 14px;" />
 
-<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.0</code></h1>
+<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.1</code></h1>
 
 <p>
   <strong>Автоматизированный центр развёртывания, защиты и управления личным прокси-сервером</strong><br/>
@@ -21,7 +21,7 @@
 <p>
   <a href="#-установка-одной-командой">⚡ Установка</a> &nbsp;·&nbsp;
   <a href="#-ключевые-возможности-и-архитектура">🛡 Архитектура</a> &nbsp;·&nbsp;
-  <a href="#-что-нового-в-v160">✨ Релиз v1.6.0</a> &nbsp;·&nbsp;
+  <a href="#-что-нового-в-v161">✨ Релиз v1.6.1</a> &nbsp;·&nbsp;
   <a href="#-консольный-центр-управления-waga">🖥 Интерфейс CLI</a> &nbsp;·&nbsp;
   <a href="#-протоколы-по-умолчанию">🔌 Протоколы</a> &nbsp;·&nbsp;
   <a href="#-маршрутизация-happ-и-incy-по-умолчанию">🗺 Маршрутизация</a> &nbsp;·&nbsp;
@@ -47,10 +47,10 @@
 | :--- | :--- |
 | **🔐 Криптографическая целостность** | Подпись релизов ключом **OpenSSH Ed25519** (`SHA256SUMS.sig`), проверка контрольных сумм при установке и `waga update`, защита от отката на уязвимые версии (**Anti-Downgrade**). |
 | **🌐 Устойчивость к ТСПУ и блокировкам** | Одновременная работа **VLESS REALITY**, **VLESS XHTTP + REALITY** (с пресетами `mobile` / `home` / `stealth`), **Hysteria2** и **AmneziaWG / 3.1** + **каскадные мосты между VPS** с автопереключением (`cascade-watch`). |
-| **🩺 Самодиагностика и Sentinel** | Единая диагностика узла **`waga doctor`** (права секретов, целостность SQLite, срок TLS, MTU/DNS), **3-уровневый движок Sentinel** с защитой от цикла рестартов и **горячая замена битых REALITY SNI** (`waga fix`). |
-| **📲 Защищённый Sub Proxy (`waga-sub`)** | Изолированный локальный сервис подписок за Nginx с **защитой от SSRF, редиректов и медленных потоков**, веб-карточкой для браузера (остаток трафика, срок действия, QR) и выдачей конфигов для **Happ**, **Incy**, **Mihomo** и **Sing-box**. |
+| **🩺 Самодиагностика и Sentinel** | Единая диагностика узла **`waga doctor`** (права секретов, целостность SQLite, срок TLS, MTU/DNS), **4-уровневый движок Sentinel (`L1–L4`)** с проверкой `nginx -t` / SQLite `quick_check` и анти-луп защитой, а также **горячая замена битых REALITY SNI** (`waga fix`). |
+| **📲 Защищённый Sub Proxy (`waga-sub`)** | Изолированный локальный сервис подписок за Nginx с **защитой от SSRF, редиректов и медленных потоков**, дисковым кэшем GeoIP/GeoSite, веб-карточкой для браузера и выдачей конфигов для **Happ**, **Incy**, **Mihomo** и **Sing-box**. |
 | **🗺 Умная маршрутизация клиентов** | Автоматическая передача правил **RoscomVPN** для **Happ** и **Incy** (разделение РФ/зарубежных ресурсов, блокировка рекламы и телеметрии), встроенные маршруты для **AI-сервисов** (**Gemini**, **ChatGPT**, **Claude**, **Perplexity**, **Copilot**) и **WARP**. |
-| **📦 Шифрованные бэкапы и Telegram** | Ежедневное резервное копирование базы `x-ui.db`, ключей и конфигураций `waga-sub` с аутентифицированным шифрованием **AES-256-GCM**, интерактивной настройкой бота и алертами о сбоях и истечении TLS. |
+| **📦 Шифрованные бэкапы и Telegram** | Ежедневное резервное копирование с атомарным снимком базы `x-ui.db`, ключей и конфигураций `waga-sub` с аутентифицированным шифрованием **AES-256-GCM**, интерактивной настройкой бота и алертами о сбоях и истечении TLS. |
 | **🖥 Центр управления в терминале** | Интерактивное меню `waga` с управлением одной клавишей, живой телеметрией (`x-ui`, `Xray`, онлайн, срок TLS, CPU/RAM/диск), одноэкранным мастером создания клиентов **`waga user add`** и выводом QR в консоли. |
 
 ```text
@@ -84,7 +84,7 @@
 ### 1. Рекомендуемая установка с проверкой контрольных сумм и подписи Ed25519
 
 ```bash
-BASE="[https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main](https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main)"
+BASE="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 curl -fsSLO "$BASE/scripts/waga-install.sh" -fsSLO "$BASE/SHA256SUMS" -fsSLO "$BASE/SHA256SUMS.sig"
 sha256sum -c --ignore-missing SHA256SUMS && sudo bash waga-install.sh
 ```
@@ -92,7 +92,7 @@ sha256sum -c --ignore-missing SHA256SUMS && sudo bash waga-install.sh
 ### 2. Быстрый запуск одной командой
 
 ```bash
-bash <(curl -fsSL [https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/scripts/waga-install.sh](https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/scripts/waga-install.sh))
+bash <(curl -fsSL https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/scripts/waga-install.sh)
 ```
 
 > [!TIP]
@@ -100,31 +100,27 @@ bash <(curl -fsSL [https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/ma
 
 ---
 
-## ✨ Что нового в `v1.6.0`
+## ✨ Что нового в `v1.6.1`
 
-- **🩺 Единая диагностика узла (`waga doctor [--json]`) и терминальный QR (`waga qr`):**
-  - Комплексная проверка прав доступа `600 root:root` на все файлы секретов (`/etc/waga/*.env`, `backup.key`, `tg.env`, `/root/waga.txt`), проверка целостности SQLite-базы `x-ui.db` (`PRAGMA integrity_check`), контроль срока TLS-сертификата (с автоматическим предупреждением в Telegram за 14 дней до истечения) и инспекция сетевого стека (`MTU` / `DNS`).
-  - Отрисовка QR-кода подписки прямо в SSH-терминале (`waga qr <url>` через `qrencode`).
-- **🛡 Движок Sentinel, горячая замена SNI (`waga fix`) и автооткат обновлений:**
-  - **3-уровневый Sentinel** контролирует службы `x-ui`, `Xray`, `Nginx` и `waga-sub`, проверяет отзывчивость локальных портов Xray и внешних узлов подписки, а при сбоях блокирует бесконечный цикл перезапусков (лимит 3 рестарта за 10 минут) с отправкой тревоги в Telegram.
-  - **`waga fix`** автоматически проверяет маскировочные домены REALITY/XHTTP на поддержку **TLS 1.3 + ALPN `h2`** и при блокировке домена выполняет горячую замену SNI в `x-ui.db` (с предварительным бэкапом базы и сохранением клиентских UUID и ключей), а также восстанавливает DNS (`1.1.1.1` / `8.8.8.8`), NTP-синхронизацию времени и права доступа.
-  - **Контрольные точки обновлений:** перед обновлением создаётся архив состояния в `/var/backups/waga`; если после обновления проверка Sentinel не пройдена, выполняется автоматический откат.
-- **👤 Одноэкранный мастер создания клиента (`waga user add`):**
-  - Добавление пользователя сразу во все активные инбаунды в один шаг с общим `UUID` и `subId`, лимитами трафика и срока действия, корректной установкой `xtls-rprx-vision` (только для TCP/RAW + REALITY/TLS, без поломки XHTTP/WS) и мгновенным выводом единой ссылки и QR-кода.
-- **🔐 Безопасность цепочки поставок и харденинг `waga-sub`:**
-  - Верификация `SHA256SUMS.sig` публичным ключом **Ed25519** (`ssh-keygen -Y verify`) при установке и `waga update`, а также встроенный механизм **Anti-Downgrade**.
-  - Усиленная защита `waga-sub`: фильтрация SSRF и редиректов, жёсткий таймаут чтения медленных потоков, ограничение размера ответа и санитизация заголовков.
-  - Шифрование бэкапов в Telegram по алгоритму **AES-256-GCM** с защитой от подмены архива и интерактивный мастер настройки бота (`/etc/waga/tg.env`).
-- **🚀 Обновление ядер и расширенная маршрутизация клиентов:**
-  - Панель **3X-UI v3.12.0** и ядро **Xray-core v26.11.9**.
-  - Генерация профилей подписок для **Happ**, **Incy**, **Mihomo** (Clash YAML с `Fake-IP`) и **Sing-box** (`tun_mtu: 1400`), а также предустановленные группы правил для **AI-сервисов** (**Gemini**, **ChatGPT/OpenAI**, **Claude/Anthropic**, **Perplexity**, **Copilot**) и прямого трафика РФ.
+- **🛡 4-уровневый движок Sentinel (`L1–L4`) и поюнитный анти-луп:**
+  - **L1 (процессы):** контроль `x-ui`, `Xray`, `Nginx` и `waga-sub`.
+  - **L2 (сокеты):** активная проверка loopback-портов `Xray` и `waga-sub` (`127.0.0.1`).
+  - **L3 (внешние узлы и TLS/SNI):** мониторинг доступности узлов подписки (`dead_nodes.list`) и проверка внешнего TLS-хендшейка.
+  - **L4 (целостность до рестарта):** проверка `nginx -t` и `PRAGMA quick_check` базы `/etc/x-ui/x-ui.db` перед перезапуском — при повреждении конфига или БД авторестарт блокируется с отправкой тревоги в Telegram, а счётчики лимитов (`3 рестарта за 10 мин`) изолированы по каждой службе.
+- **🔐 Атомарные бэкапы SQLite + `AES-256-GCM` и верификация цепочки поставок:**
+  - Все резервные копии (включая Telegram-отправку в `modules/notify.sh`) переведены на атомарный снимок `sqlite3 .backup` и шифрование **AES-256-GCM** (`tools/backup_crypto.py`) с проверкой целостности архива; устаревший `aes-256-cbc` полностью удалён.
+  - Установщик `scripts/waga-install.sh`, `waga update` и GitHub Actions проверяют все 8 артефактов по `SHA256SUMS` и подписи **OpenSSH Ed25519** (`ssh-keygen -Y verify -n waga-release`).
+- **📲 Харденинг `waga-sub` и дисковый кэш GeoIP/GeoSite:**
+  - Ограничение размера входящих потоков (`MAX_RESPONSE_BYTES`), проверка `Content-Length`, строгий allowlist заголовков, монотонные таймауты и кэширование GeoIP/GeoSite на диске.
+- **🩺 Диагностика `waga doctor [--json]`, горячая замена SNI (`waga fix`) и мастер `waga user add`:**
+  - Проверка прав `600 root:root` на секреты, `PRAGMA integrity_check`, срока TLS-сертификата, терминальный QR (`waga qr <url>`), горячая ротация битых REALITY SNI и одноэкранное создание пользователей во всех активных инбаундах.
 
 ---
 
 ## 🖥 Консольный центр управления `waga`
 
 <div align="center">
-  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="Консольное меню WAGA VPN v1.6.0 — Центр управления сервером" width="760" style="border-radius: 10px;" />
+  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="Консольное меню WAGA VPN v1.6.1 — Центр управления сервером" width="760" style="border-radius: 10px;" />
 </div>
 
 <br/>
@@ -158,22 +154,32 @@ bash <(curl -fsSL [https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/ma
 
 ---
 
-## 🗺 Маршрутизация Happ, Incy, Mihomo и Sing-box
+<a id="-маршрутизация-happ-и-incy-по-умолчанию"></a>
+## 🗺 Маршрутизация Happ и Incy по умолчанию
 
-Сервис подписки **`waga-sub`** автоматически адаптирует формат выдачи под клиентское приложение (`URI-list`, `Clash YAML`, `Sing-box JSON`) и передаёт в HTTP-заголовках `Routing` и `Routing-Enable: 1` готовый профиль маршрутизации **RoscomVPN** для **Happ** и **Incy**:
+Сервис подписки **`waga-sub`** (с дисковым кэшированием правил `GeoIP` / `GeoSite` и защитой от медленных потоков в `v1.6.1`) автоматически определяет клиент по `User-Agent` / параметру запроса, формирует профиль под нужное ядро и передаёт в HTTP-заголовках `Routing` и `Routing-Enable: 1` готовую таблицу маршрутизации **RoscomVPN** для **Happ** и **Incy**:
+
+| Клиент | Формат подписки (`data/routing.json`) | Поддержка транспортов и особенности профиля |
+| :--- | :--- | :--- |
+| **Happ** | `uri-list` + заголовки `Routing` | Полная поддержка **VLESS REALITY**, **VLESS XHTTP** и **Hysteria2**; автоприменение правил **RoscomVPN** при обновлении подписки |
+| **Incy** | `uri-list` + заголовки `Routing` | Полная поддержка **VLESS REALITY**, **VLESS XHTTP** и **Hysteria2**; единый профиль раздельного туннелирования с Happ |
+| **Mihomo** | `clash-yaml` | Автогенерация Clash YAML с режимом `Fake-IP` и маршрутами `proxy-ai` / `direct` |
+| **Sing-box** | `singbox-json` | Готовый JSON-конфиг с оптимальным `tun_mtu: 1400` и разделением трафика РФ / AI / зарубежных ресурсов |
 
 ```text
 [Клиент] ──► { Happ / Incy / Mihomo / Sing-box }
                 ├──► 🟢 Direct (РФ)  ──► category-ru, whitelist, yandex, vk, mailru, microsoft, apple, steam, epicgames, riot, twitch
-                ├──► 🔵 Proxy (VPN)  ──► youtube, telegram, github, google-play, AI-сервисы + все зарубежные сайты (GlobalProxy: true)
+                ├──► 🟣 Proxy-AI     ──► gemini.google.com, aistudio, chatgpt.com, openai.com, claude.ai, anthropic.com, perplexity, copilot
+                ├──► 🔵 Proxy (VPN)  ──► youtube, telegram, github, google-play + все зарубежные сайты (GlobalProxy: true)
                 └──► 🔴 Block        ──► win-spy, torrent, category-ads
 ```
 
 - **🌐 DNS:** DoH `77.88.8.8` для российских доменов + DoH `8.8.8.8` для зарубежных ресурсов, а также статические записи `lkfl2.nalog.ru` и `lknpd.nalog.ru`.
-- **🟢 Direct (напрямую без VPN):** `geosite:private`, `geosite:category-ru`, `geosite:whitelist`, `yandex`, `vk`, `mailru`, `microsoft`, `apple`, `steam`, `epicgames`, `riot`, `twitch`, `pinterest`, `faceit`, `geoip:private`, `geoip:direct`.
-- **🔵 Proxy (через сервер):** `youtube`, `telegram`, `github`, `google-play`, `twitch-ads`, AI-платформы и весь остальной зарубежный трафик.
+- **🟢 Direct (`direct` — напрямую без VPN):** `geosite:private`, `geosite:category-ru`, `geosite:whitelist`, `geosite:ru`, `domain:ru`, `domain:su`, `domain:xn--p1ai`, `yandex`, `vk`, `mailru`, `microsoft`, `apple`, `steam`, `epicgames`, `riot`, `twitch`, `pinterest`, `faceit`, `geoip:private`, `geoip:direct`.
+- **🟣 AI-сервисы (`proxy-ai` — через VPN / WARP):** `gemini.google.com`, `aistudio.google.com`, `generativelanguage.googleapis.com`, `openai.com`, `chatgpt.com`, `claude.ai`, `anthropic.com`, `perplexity.ai`, `copilot.microsoft.com`.
+- **🔵 Proxy (через сервер):** `youtube`, `telegram`, `github`, `google-play`, `twitch-ads` и весь остальной зарубежный трафик.
 - **🔴 Block (блокировка):** `geosite:win-spy`, `geosite:torrent`, `geosite:category-ads`.
-- **⚙️ Настройка:** `waga → 2 → 15` (`waga net happ`) или файл `/etc/waga-sub/happ_routing.txt` (поддерживается собственная ссылка `happ://routing/...` или значение `off` для отключения).
+- **⚙️ Управление маршрутизацией:** меню `waga → 2 → 15` (`waga net happ`) или файл `/etc/waga-sub/happ_routing.txt` (можно указать собственную ссылку `happ://routing/...`, custom JSON-правила или `off` для отключения передачи заголовков).
 
 ---
 
@@ -248,7 +254,7 @@ waga sec cascade add mk 8443 138.124.252.98 443 both
 
 Команда автоматически создаёт systemd-службы `waga-cascade-<имя>-tcp.service` и `waga-cascade-<имя>-udp.service` и открывает нужные порты в `ufw`.
 
-### 2. Автопривязка инбаундов и автопереключение при сбое (`v1.6.0`)
+### 2. Автопривязка инбаундов и автопереключение при сбое (`v1.6.1`)
 
 ```bash
 # Предпросмотр изменений в базе 3X-UI без применения
