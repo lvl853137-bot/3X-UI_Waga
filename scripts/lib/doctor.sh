@@ -58,6 +58,10 @@ waga_doctor() {
     (( end_ts > now_ts )) && cert_days=$(( (end_ts - now_ts) / 86400 ))
   fi
 
+  if [[ "$cert_days" =~ ^[0-9]+$ ]] && (( cert_days < 14 )); then
+    declare -F waga_tg_send >/dev/null 2>&1 && waga_tg_send "⚠️ TLS-сертификат истекает через ${cert_days} дн.!"
+  fi
+
   if (( json_mode == 1 )); then
     printf '{"version":"%s","secrets_perms":"%s","sqlite_integrity":"%s","cert_days":"%s","network":"%s","sentinel":%s}\n' \
       "${WAGA_VERSION:-1.5.4}" "$perms_res" "$db_res" "$cert_days" "$net_res" "$sentinel_res"

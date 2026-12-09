@@ -1,0 +1,35 @@
+{
+  "version": "1.5.5",
+  "sni_candidates": [
+    "www.microsoft.com",
+    "www.apple.com",
+    "dl.google.com",
+    "www.samsung.com",
+    "cdn.cloudflare.net",
+    "www.cloudflare.com",
+    "aws.amazon.com",
+    "www.oracle.com",
+    "www.yahoo.com",
+    "www.bing.com"
+  ],
+  "ai_services": [
+    "gemini.google.com",
+    "aistudio.google.com",
+    "generativelanguage.googleapis.com",
+    "openai.com",
+    "chatgpt.com",
+    "claude.ai",
+    "anthropic.com",
+    "perplexity.ai",
+    "copilot.microsoft.com"
+  ],
+  "ru_direct": [
+    "geosite:ru",
+    "geosite:yandex",
+    "geosite:vk",
+    "geosite:mailru",
+    "domain:ru",
+    "domain:su",
+    "domain:xn--p1ai"
+  ]
+}

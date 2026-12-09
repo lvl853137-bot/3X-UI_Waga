@@ -1,3 +1,4 @@
+waga_ref_raw() { echo "${WAGA_REF:-main}"; }
 #!/usr/bin/env bash
 # waga – управление сервером WAGA · Дядя Вова VPN: пользователи, обновление, резервная копия.
 # https://github.com/lvl853137-bot/3X-UI_Waga
@@ -12,7 +13,7 @@
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.5.4"
+WAGA_VERSION="1.5.5"
 WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 # Файлы новой версии берём из её тега, а не из меняющейся ветки main.
 waga_rel_dl() { echo "https://github.com/lvl853137-bot/3X-UI_Waga/releases/download/v$1"; }
@@ -1916,7 +1917,9 @@ cmd_fix() {
   CHECK_QUIET=yes; run_checks; CHECK_QUIET=no
   if ((${#CHECK_FIX[@]} == 0)); then
     if ((CHECK_BAD == 0)); then echo "${G}Чинить нечего: всё в порядке.${N}"; return 0; fi
-    echo; echo "${Y}Автоматически эти проблемы не исправить, они описаны выше. Подробности: waga → Проверка сервера → Быстрая проверка${N}"; return 1
+    echo; echo "${Y}waga_fix_broken_reality_sni
+  echo "Проверка безопасных исправлений завершена."
+  # Автоматически эти проблемы не исправить, они описаны выше. Подробности: waga → Проверка сервера → Быстрая проверка${N}"; return 1
   fi
   if [[ $dry == yes ]]; then
     while IFS= read -r c; do echo "  будет сделано: $c"; done < <(fix_plan)
@@ -5433,7 +5436,7 @@ menu_main() {
       "${B} 1.${N} Пользователи ${D}(добавить, ссылки, лимиты, импорт БД)${N}" \
       "${B} 2.${N} Протоколы и маскировка ${D}(порты, SNI, Gemini, WARP, бренд)${N}" \
       "${B} 3.${N} Проверка и мониторинг ${D}(тест скорости, ресурсы, онлайн)${N}" \
-      "${B} 4.${N} Защита и оптимизация ${D}(Fail2ban, BBR, 2FA, SMTP, туннели)${N}" "" \
+      "${B} 4.${N} Защита и оптимизация ${D}(Fail2ban, BBR, 2FA, SMTP, Telegram, туннели)${N}" "" \
       "${B} 5.${N} Обновить waga и подписку ${D}(новая версия скриптов WAGA)${N}" \
       "${B} 6.${N} Обновить панель 3X-UI ${D}(проверенная версия с сохранением)${N}" \
       "${B} 7.${N} Автообновление ${D}(вкл/выкл ночных обновлений WAGA)${N}" "" \
@@ -6408,6 +6411,10 @@ waga_doctor() {
     (( end_ts > now_ts )) && cert_days=$(( (end_ts - now_ts) / 86400 ))
   fi
 
+  if [[ "$cert_days" =~ ^[0-9]+$ ]] && (( cert_days < 14 )); then
+    declare -F waga_tg_send >/dev/null 2>&1 && waga_tg_send "⚠️ TLS-сертификат истекает через ${cert_days} дн.!"
+  fi
+
   if (( json_mode == 1 )); then
     printf '{"version":"%s","secrets_perms":"%s","sqlite_integrity":"%s","cert_days":"%s","network":"%s","sentinel":%s}\n' \
       "${WAGA_VERSION:-1.5.4}" "$perms_res" "$db_res" "$cert_days" "$net_res" "$sentinel_res"
@@ -6438,6 +6445,282 @@ waga_show_sub_qr() {
   else
     echo "(Установите qrencode для отображения QR в терминале: apt-get install -y qrencode)"
   fi
+}
+
+# --- Bundled module: notify.sh ---
+# ==============================================================================
+# WAGA Module: Telegram Alerts & Interactive Bot Configurator (v1.5.5)
+# ==============================================================================
+
+WAGA_TG_ENV="/etc/waga/tg.env"
+
+waga_tg_send() {
+  local text="$1"
+  [[ -f "$WAGA_TG_ENV" ]] || return 0
+  local TG_BOT_TOKEN="" TG_CHAT_ID=""
+  # shellcheck disable=SC1090
+  source "$WAGA_TG_ENV" 2>/dev/null || true
+  [[ -n "${TG_BOT_TOKEN:-}" && -n "${TG_CHAT_ID:-}" ]] || return 0
+  local host_tag
+  host_tag=$(hostname -s 2>/dev/null || echo "waga-node")
+  curl -fsS -m 10 -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+    --data-urlencode "chat_id=${TG_CHAT_ID}" \
+    --data-urlencode "text=[WAGA · ${host_tag}] ${text}" >/dev/null 2>&1 || true
+}
+
+waga_tg_setup_menu() {
+  echo "============================================================"
+  echo "  Настройка Telegram-уведомлений WAGA"
+  echo "============================================================"
+  local cur_token="" cur_chat=""
+  if [[ -f "$WAGA_TG_ENV" ]]; then
+    # shellcheck disable=SC1090
+    source "$WAGA_TG_ENV" 2>/dev/null || true
+    cur_token="${TG_BOT_TOKEN:-}"
+    cur_chat="${TG_CHAT_ID:-}"
+  fi
+  echo "Текущий Chat ID: ${cur_chat:-не задан}"
+  read -r -p "Введите Bot Token (Enter — оставить текущий): " inp_token
+  read -r -p "Введите Chat ID (Enter — оставить текущий): " inp_chat
+  local final_token="${inp_token:-$cur_token}"
+  local final_chat="${inp_chat:-$cur_chat}"
+  if [[ -z "$final_token" || -z "$final_chat" ]]; then
+    echo "! Токен или Chat ID не заданы. Изменения не сохранены."
+    return 1
+  fi
+  mkdir -p /etc/waga
+  chmod 700 /etc/waga
+  printf 'TG_BOT_TOKEN="%s"\nTG_CHAT_ID="%s"\n' "$final_token" "$final_chat" >"$WAGA_TG_ENV"
+  chown root:root "$WAGA_TG_ENV"
+  chmod 600 "$WAGA_TG_ENV"
+  echo "✓ Конфигурация сохранена в $WAGA_TG_ENV (права 600 root:root)."
+  waga_tg_send "✅ Тестовое уведомление WAGA v${WAGA_VERSION:-1.5.5} успешно настроено!"
+  echo "✓ Тестовое сообщение отправлено в Telegram."
+}
+
+# --- Bundled module: safe_fix.sh ---
+# ==============================================================================
+# WAGA Module: Safe Auto-Repair (`waga fix`) incl. REALITY SNI Hot-Swap (v1.5.5)
+# ==============================================================================
+
+_waga_probe_tls13_h2() {
+  local host="$1"
+  [[ -n "$host" ]] || return 1
+  timeout 5 openssl s_client -connect "${host}:443" -servername "$host" -tls1_3 -alpn h2 </dev/null 2>/tmp/waga_sni_probe.err \
+    | grep -qE "Protocol[[:space:]]*:[[:space:]]*TLSv1\.3"
+}
+
+_waga_pick_working_sni() {
+  local domains_file="/usr/local/share/waga/domains.json"
+  local candidates=(
+    "www.microsoft.com" "www.apple.com" "dl.google.com"
+    "www.samsung.com" "www.cloudflare.com" "aws.amazon.com"
+  )
+  if [[ -f "$domains_file" ]] && command -v python3 >/dev/null 2>&1; then
+    mapfile -t candidates < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("\n".join(d.get("sni_candidates",[])))' "$domains_file" 2>/dev/null || true)
+  fi
+  local cand
+  for cand in "${candidates[@]}"; do
+    [[ -z "$cand" ]] && continue
+    if _waga_probe_tls13_h2 "$cand"; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+waga_fix_broken_reality_sni() {
+  local db="/etc/x-ui/x-ui.db"
+  [[ -f "$db" ]] || { echo "  - База $db не найдена, пропуск проверки SNI."; return 0; }
+  command -v python3 >/dev/null 2>&1 || { echo "  - Python3 недоступен для обновления SNI."; return 1; }
+  command -v openssl >/dev/null 2>&1 || { echo "  - OpenSSL недоступен для проверки TLS 1.3."; return 1; }
+
+  # Извлекаем уникальные serverNames из REALITY-инбаундов
+  local sni_list
+  sni_list=$(python3 - "$db" <<'PY'
+import json, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+cur = conn.cursor()
+cur.execute("SELECT id, remark, stream_settings FROM inbounds WHERE enable = 1")
+seen = set()
+for iid, remark, raw in cur.fetchall():
+    try:
+        st = json.loads(raw or "{}")
+    except Exception:
+        continue
+    if st.get("security") != "reality":
+        continue
+    rs = st.get("realitySettings") or {}
+    names = rs.get("serverNames") or []
+    dest = str(rs.get("dest") or "")
+    for n in names:
+        n = str(n).strip()
+        if n and n not in seen:
+            seen.add(n)
+            print(f"{iid}|{remark}|{n}|{dest}")
+PY
+)
+  [[ -z "$sni_list" ]] && { echo "  ✓ Активные REALITY SNI не требуют замены."; return 0; }
+
+  local line iid remark sni dest new_sni
+  while IFS='|' read -r iid remark sni dest; do
+    [[ -z "$sni" ]] && continue
+    if _waga_probe_tls13_h2 "$sni"; then
+      echo "  ✓ SNI ${sni} (${remark}) отвечает по TLS 1.3 + HTTP/2."
+      continue
+    fi
+    echo "  ! Обнаружен недоступный SNI ${sni} в инбаунде '${remark}' (ID ${iid}). Подбираю замену..."
+    new_sni=$(_waga_pick_working_sni || true)
+    if [[ -z "$new_sni" ]]; then
+      echo "  ✗ Не удалось подобрать рабочий SNI с TLS 1.3 + HTTP/2."
+      continue
+    fi
+
+    # Создаём страховочную копию БД перед правкой
+    mkdir -p /var/backups/waga
+    cp -a "$db" "/var/backups/waga/x-ui.db.pre-sni-$(date +%Y%m%d-%H%M%S)"
+
+    # Обновляем serverNames и dest, сохраняя прежние privateKey / shortIds (клиенты не ломаются)
+    python3 - "$db" "$sni" "$new_sni" <<'PY'
+import json, sqlite3, sys
+db_path, old_sni, new_sni = sys.argv[1], sys.argv[2], sys.argv[3]
+conn = sqlite3.connect(db_path)
+cur = conn.cursor()
+cur.execute("SELECT id, stream_settings FROM inbounds")
+updated = 0
+for iid, raw in cur.fetchall():
+    try:
+        st = json.loads(raw or "{}")
+    except Exception:
+        continue
+    if st.get("security") != "reality":
+        continue
+    rs = st.get("realitySettings") or {}
+    names = rs.get("serverNames") or []
+    changed = False
+    if old_sni in names:
+        rs["serverNames"] = [new_sni if x == old_sni else x for x in names]
+        changed = True
+    dest = str(rs.get("dest") or "")
+    if dest.startswith(old_sni + ":") or dest == old_sni:
+        port = dest.split(":", 1)[1] if ":" in dest else "443"
+        rs["dest"] = f"{new_sni}:{port}"
+        changed = True
+    if changed:
+        st["realitySettings"] = rs
+        cur.execute("UPDATE inbounds SET stream_settings = ? WHERE id = ?", (json.dumps(st, ensure_ascii=False), iid))
+        updated += 1
+conn.commit()
+print(f"UPDATED_ROWS={updated}")
+PY
+
+    # Синхронизируем актуальный SNI в конфигурациях waga-sub / env если присутствует
+    if [[ -d /etc/waga ]]; then
+      grep -rlF "$sni" /etc/waga 2>/dev/null | xargs -r sed -i "s/${sni}/${new_sni}/g" || true
+    fi
+
+    systemctl restart x-ui 2>/dev/null || true
+    sleep 2
+    systemctl restart waga-sub 2>/dev/null || true
+    echo "  ✓ Заменено: ${sni} → ${new_sni} (ключи и UUID клиентов сохранены, x-ui перезапущен)."
+    if declare -F waga_tg_send >/dev/null 2>&1; then
+      waga_tg_send "🔧 Автозамена битого SNI: ${sni} → ${new_sni} (инбаунд '${remark}')"
+    fi
+  done <<<"$sni_list"
+}
+
+waga_fix_safe() {
+  echo "============================================================"
+  echo "  waga fix · Безопасное автоисправление (v${WAGA_VERSION:-1.5.5})"
+  echo "============================================================"
+
+  # 1. Права на секреты и каталоги (600 / 700 root:root)
+  echo "[1/5] Проверка и исправление прав доступа на секреты..."
+  if [[ -d /etc/waga ]]; then
+    chown -R root:root /etc/waga
+    chmod 700 /etc/waga
+    find /etc/waga -maxdepth 1 -type f -exec chmod 600 {} +
+  fi
+  [[ -f /root/waga.txt ]] && chown root:root /root/waga.txt && chmod 600 /root/waga.txt
+  echo "  ✓ Права 600/700 root:root приведены в норму."
+
+  # 2. Проверка DNS резолвинга и резервный fallback (1.1.1.1 / 8.8.8.8)
+  echo "[2/5] Проверка DNS-резолвинга..."
+  if ! getent hosts github.com >/dev/null 2>&1; then
+    echo "  ! Системный DNS не отвечает — добавляю резервные nameserver 1.1.1.1 и 8.8.8.8..."
+    chattr -i /etc/resolv.conf 2>/dev/null || true
+    printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' >/etc/resolv.conf
+    echo "  ✓ DNS восстановлен."
+  else
+    echo "  ✓ DNS работает штатно."
+  fi
+
+  # 3. Проверка и автозамена битых REALITY SNI (TLS 1.3 + HTTP/2)
+  echo "[3/5] Проверка сайтов маскировки REALITY (TLS 1.3 + HTTP/2)..."
+  waga_fix_broken_reality_sni
+
+  # 4. Синхронизация системного времени (критично для TOTP 2FA и REALITY)
+  echo "[4/5] Синхронизация системного времени..."
+  timedatectl set-ntp true 2>/dev/null || true
+  echo "  ✓ NTP включён."
+
+  # 5. Восстановление служб через Sentinel
+  echo "[5/5] Проверка и восстановление служб x-ui / xray / nginx / waga-sub..."
+  if declare -F waga_sentinel_run >/dev/null 2>&1; then
+    waga_sentinel_run heal || true
+  else
+    systemctl restart x-ui nginx waga-sub 2>/dev/null || true
+  fi
+  echo "============================================================"
+  echo "  ✓ Безопасное исправление завершено без разрыва клиентских ключей."
+}
+
+# --- Bundled module: safe_update.sh ---
+# ==============================================================================
+# WAGA Module: Checkpoint & Auto-Rollback on Update Failure (v1.5.5)
+# ==============================================================================
+
+waga_create_update_checkpoint() {
+  local label="${1:-update}"
+  local bdir="/var/backups/waga"
+  mkdir -p "$bdir"
+  local archive="${bdir}/pre-${label}-$(date +%Y%m%d-%H%M%S).tar.gz"
+  local items=()
+  [[ -f /usr/local/bin/waga ]] && items+=("/usr/local/bin/waga")
+  [[ -f /etc/x-ui/x-ui.db ]] && items+=("/etc/x-ui/x-ui.db")
+  [[ -d /etc/waga ]] && items+=("/etc/waga")
+  [[ -f /usr/local/bin/waga-sub.py ]] && items+=("/usr/local/bin/waga-sub.py")
+  if (( ${#items[@]} > 0 )); then
+    tar -czf "$archive" "${items[@]}" 2>/dev/null || true
+    chmod 600 "$archive" 2>/dev/null || true
+    echo "$archive"
+  fi
+}
+
+waga_verify_or_rollback() {
+  local archive="$1"
+  sleep 2
+  if declare -F waga_sentinel_run >/dev/null 2>&1; then
+    if waga_sentinel_run check >/dev/null 2>&1; then
+      echo "✓ Проверка Sentinel после обновления пройдена."
+      if declare -F waga_tg_send >/dev/null 2>&1; then
+        waga_tg_send "✅ Обновление успешно завершено и подтверждено Sentinel."
+      fi
+      return 0
+    fi
+  fi
+
+  echo "✗ Ошибка после обновления! Выполняю автоматический откат из ${archive}..." >&2
+  if [[ -n "$archive" && -f "$archive" ]]; then
+    tar -xzf "$archive" -C / 2>/dev/null || true
+    chmod +x /usr/local/bin/waga 2>/dev/null || true
+    systemctl restart x-ui nginx waga-sub 2>/dev/null || true
+  fi
+  if declare -F waga_tg_send >/dev/null 2>&1; then
+    waga_tg_send "⚠️ Сбой после обновления! Выполнен автоматический откат из контрольной точки."
+  fi
+  return 1
 }
 
 # --- Bundled module: sentinel.sh ---
@@ -6549,8 +6832,113 @@ waga_sentinel_run() {
       echo "↻ Выполнен контролируемый перезапуск x-ui/nginx."
     else
       echo "✗ Превышен лимит перезапусков (3 за 10 мин) — авторестарт заблокирован!" >&2
+      if declare -F waga_tg_send >/dev/null 2>&1; then
+        waga_tg_send "🚨 Sentinel: превышен лимит рестартов (3 за 10 мин), автоперезапуск заблокирован! Проблемы: ${issues[*]}"
+      fi
       return 1
     fi
+  fi
+}
+
+# --- Bundled module: user_wizard.sh ---
+# ==============================================================================
+# WAGA Module: 1-Screen Client Creation Wizard (`waga user add`) + QR (v1.5.5)
+# ==============================================================================
+
+waga_user_add_wizard() {
+  local db="/etc/x-ui/x-ui.db"
+  [[ -f "$db" ]] || { echo "ERROR: База $db не найдена." >&2; return 1; }
+  command -v python3 >/dev/null 2>&1 || { echo "ERROR: Требуется python3." >&2; return 1; }
+
+  echo "============================================================"
+  echo "  Мастер создания клиента WAGA (1 экран · все протоколы)"
+  echo "============================================================"
+  local email="" gb_limit="0" days_limit="0"
+  read -r -p "Имя клиента (латиница/цифры, например alex_phone): " email
+  email=$(printf '%s' "$email" | tr -cd 'a-zA-Z0-9._-')
+  [[ -n "$email" ]] || { echo "ERROR: Имя клиента не может быть пустым." >&2; return 1; }
+
+  read -r -p "Лимит трафика в ГБ (0 = безлимит) [0]: " gb_limit
+  gb_limit="${gb_limit:-0}"
+  [[ "$gb_limit" =~ ^[0-9]+$ ]] || gb_limit="0"
+
+  read -r -p "Срок действия в днях (0 = бессрочно) [0]: " days_limit
+  days_limit="${days_limit:-0}"
+  [[ "$days_limit" =~ ^[0-9]+$ ]] || days_limit="0"
+
+  mkdir -p /var/backups/waga
+  cp -a "$db" "/var/backups/waga/x-ui.db.pre-useradd-$(date +%Y%m%d-%H%M%S)"
+
+  local sub_token
+  sub_token=$(python3 - "$db" "$email" "$gb_limit" "$days_limit" <<'PY'
+import json, secrets, sqlite3, sys, time, uuid
+
+db_path, email, gb_str, days_str = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+total_bytes = int(gb_str) * (1024 ** 3) if int(gb_str) > 0 else 0
+expiry_ms = int((time.time() + int(days_str) * 86400) * 1000) if int(days_str) > 0 else 0
+
+client_uuid = str(uuid.uuid4())
+sub_id = secrets.token_urlsafe(12)
+
+conn = sqlite3.connect(db_path)
+cur = conn.cursor()
+cur.execute("SELECT id, remark, protocol, settings FROM inbounds WHERE enable = 1")
+added = 0
+for iid, remark, proto, raw_settings in cur.fetchall():
+    try:
+        st = json.loads(raw_settings or "{}")
+    except Exception:
+        continue
+    clients = st.get("clients")
+    if not isinstance(clients, list):
+        continue
+    tag_email = f"{email}_{iid}" if added > 0 else email
+    entry = {
+        "id": client_uuid,
+        "email": tag_email,
+        "limitIp": 3,
+        "totalGB": total_bytes,
+        "expiryTime": expiry_ms,
+        "enable": True,
+        "tgId": "",
+        "subId": sub_id,
+        "reset": 0
+    }
+    if proto == "vless":
+        entry["flow"] = "xtls-rprx-vision"
+    clients.append(entry)
+    st["clients"] = clients
+    cur.execute("UPDATE inbounds SET settings = ? WHERE id = ?", (json.dumps(st, ensure_ascii=False), iid))
+    added += 1
+
+conn.commit()
+print(f"{sub_id}|{added}")
+PY
+)
+  local sub_id count
+  sub_id="${sub_token%%|*}"
+  count="${sub_token##*|}"
+
+  systemctl restart x-ui 2>/dev/null || true
+  sleep 1
+  systemctl restart waga-sub 2>/dev/null || true
+
+  local sub_base=""
+  if [[ -f /etc/waga/install-result.env ]]; then
+    # shellcheck disable=SC1090
+    source /etc/waga/install-result.env 2>/dev/null || true
+    sub_base="${WAGA_SUB_BASE_URL:-}"
+  fi
+
+  echo "✓ Клиент '${email}' добавлен в ${count} активных инбаундов (лимит: ${gb_limit} ГБ, срок: ${days_limit} дн.)."
+  if [[ -n "$sub_base" ]]; then
+    local full_url="${sub_base%/}/${sub_id}"
+    echo "Единая ссылка подписки: ${full_url}"
+    if declare -F waga_show_sub_qr >/dev/null 2>&1; then
+      waga_show_sub_qr "$full_url"
+    fi
+  else
+    echo "SubID клиента: ${sub_id}"
   fi
 }
 

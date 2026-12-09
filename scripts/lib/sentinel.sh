@@ -106,6 +106,9 @@ waga_sentinel_run() {
       echo "↻ Выполнен контролируемый перезапуск x-ui/nginx."
     else
       echo "✗ Превышен лимит перезапусков (3 за 10 мин) — авторестарт заблокирован!" >&2
+      if declare -F waga_tg_send >/dev/null 2>&1; then
+        waga_tg_send "🚨 Sentinel: превышен лимит рестартов (3 за 10 мин), автоперезапуск заблокирован! Проблемы: ${issues[*]}"
+      fi
       return 1
     fi
   fi

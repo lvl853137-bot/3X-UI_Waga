@@ -2401,3 +2401,7 @@ _waga_download_and_verify() {
   rm -rf "${tmp_dir}"
 }
 
+
+mkdir -p /usr/local/share/waga
+curl -fsSL "https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/data/domains.json" -o /usr/local/share/waga/domains.json 2>/dev/null || true
+curl -fsSL "https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/data/routing.json" -o /usr/local/share/waga/routing.json 2>/dev/null || true

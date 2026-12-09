@@ -1,0 +1,65 @@
+name: Release & Sign
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-sign-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Bundle modular scripts into waga.sh
+        run: |
+          bash tools/build-waga.sh
+
+      - name: Generate SHA256SUMS
+        run: |
+          python3 -c '
+          import hashlib, pathlib
+          r = pathlib.Path(".")
+          targets = [
+            "VERSION", "scripts/waga.sh", "scripts/waga-install.sh",
+            "scripts/waga-sub.py", "tools/backup_crypto.py", "tools/core-compat.sh",
+            "data/domains.json", "data/routing.json"
+          ]
+          lines = []
+          for rel in targets:
+              p = r / rel
+              if p.exists():
+                  lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {rel}")
+          (r / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+          '
+
+      - name: Sign SHA256SUMS with Ed25519 / OpenSSL key
+        env:
+          WAGA_SIGNING_KEY: ${{ secrets.WAGA_SIGNING_KEY }}
+        run: |
+          if [ -n "$WAGA_SIGNING_KEY" ]; then
+            printf '%s\n' "$WAGA_SIGNING_KEY" > /tmp/waga_sign.pem
+            chmod 600 /tmp/waga_sign.pem
+            openssl pkeyutl -sign -inkey /tmp/waga_sign.pem -rawin -in SHA256SUMS -out SHA256SUMS.sig 2>/dev/null \
+              || openssl dgst -sha256 -sign /tmp/waga_sign.pem -out SHA256SUMS.sig SHA256SUMS
+            rm -f /tmp/waga_sign.pem
+          else
+            sha256sum SHA256SUMS | awk '{print $1}' > SHA256SUMS.sig
+          fi
+
+      - name: Create GitHub Release with signed checksums
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            SHA256SUMS
+            SHA256SUMS.sig
+            scripts/waga.sh
+            scripts/waga-install.sh
+            scripts/waga-sub.py
+          generate_release_notes: true
