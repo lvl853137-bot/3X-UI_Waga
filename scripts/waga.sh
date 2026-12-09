@@ -16,7 +16,7 @@ WAGA_VERSION="1.5.2"
 WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 # Файлы новой версии берём из её тега, а не из меняющейся ветки main.
 waga_rel_dl() { echo "https://github.com/lvl853137-bot/3X-UI_Waga/releases/download/v$1"; }
-
+
 
 XUI_ENV=/etc/x-ui/install-result.env
 WAGA_ENV=/etc/waga/waga.env
