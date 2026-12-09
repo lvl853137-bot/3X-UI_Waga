@@ -37,16 +37,16 @@ wait_apt_idle() {
   return 0
 }
 
-XUI_VERSION="v3.9.0"
+XUI_VERSION="v3.12.0"
 # SHA256 установщика 3X-UI закреплённой версии для контроля целостности.
 XUI_INSTALL_SHA256="18616fe26c8f6c92db6daa2dcd7cd53c5143ee69ecfd26d8ea6dc9b2c78607a6"
-WAGA_VERSION="1.4.1"
+WAGA_VERSION="1.5.0"
 # Файлы waga и waga-sub берутся из репозитория WAGA.
 WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 # Ядро Xray для панели. С 26.7.x клиенты на Mihomo и sing-box (Hiddify, FlClash,
 # Clash Verge, Mihomo в XKeen) не проходят REALITY.
 # 26.6.27 – последняя версия, с которой работают все клиенты и которую принимает 3X-UI.
-XRAY_CORE="v26.6.27"
+XRAY_CORE="v26.11.9"
 # SHA256 архивов этой версии ядра (из официальных файлов .dgst релиза Xray-core). Запасной путь
 # через зеркало ставит архив, только если сумма совпала: зеркалу верить не нужно.
 # При смене XRAY_CORE обновите контрольные суммы SHA256 выше.

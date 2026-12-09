@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.4.1"
+WAGA_VERSION="1.5.0"
 WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 # Файлы новой версии берём из её тега, а не из меняющейся ветки main.
 waga_rel_dl() { echo "https://github.com/lvl853137-bot/3X-UI_Waga/releases/download/v$1"; }
@@ -24,8 +24,8 @@ WAGA_LATEST=/etc/waga/latest-version
 
 # Проверенные версии: waga panel update ставит именно их, waga check предупреждает о других.
 # Проверенные контрольные суммы SHA256 панели 3X-UI.
-XUI_PIN="v3.9.0"
-XRAY_PIN="v26.6.27"
+XUI_PIN="v3.12.0"
+XRAY_PIN="v26.11.9"
 declare -A XUI_TARBALL_SHA256=(
   [amd64]=d7cbe0bf6358ee0d2117c24fd2efb483502e411d38e2ea59bd0bf5e7a3e39390
   [arm64]=9a2e43c976a2e71618a30d8f38b52476b25ed363c6989599e2f625cc52f51a81
@@ -5664,3 +5664,225 @@ case "$cmd_key" in
   "version "*|"--version "*|"-v "*) cmd_version ;;
   *) usage; update_hint ;;
 esac
+
+
+# ==============================================================================
+# v1.5.0: Cascade Failover Watchdog, Telegram Encrypted Backup, XHTTP Presets
+# ==============================================================================
+
+sec_cascade_watch() { # on <primary_host:port> <backup_host:port> [фильтр|--all] | off | status
+  local cmd="${1:-status}"
+  local cfg="/etc/waga/cascade-watch.env"
+  local bin="/usr/local/bin/waga-cascade-watch.sh"
+  local svc="/etc/systemd/system/waga-cascade-watch.service"
+  local tmr="/etc/systemd/system/waga-cascade-watch.timer"
+  case "$cmd" in
+    on)
+      local pri="${2:-}" bak="${3:-}" flt="${4:---all}"
+      [[ "$pri" == *:* && "$bak" == *:* ]] || die "Формат: waga sec cascade-watch on <основной_хост:порт> <резервный_хост:порт> [фильтр|--all]"
+      install -d -m 700 /etc/waga
+      cat >"$cfg" <<EOF
+PRIMARY_TARGET="$pri"
+BACKUP_TARGET="$bak"
+FILTER_ARG="$flt"
+CURRENT_TARGET="$pri"
+EOF
+      chmod 600 "$cfg"
+      cat >"$bin" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+CFG="/etc/waga/cascade-watch.env"
+[[ -f "$CFG" ]] || exit 0
+eval "$(python3 - "$CFG" <<'PY'
+import re, shlex, sys
+ALLOWED = {
+    "PRIMARY_TARGET": r"[A-Za-z0-9.-]+:[0-9]{1,5}",
+    "BACKUP_TARGET": r"[A-Za-z0-9.-]+:[0-9]{1,5}",
+    "FILTER_ARG": r"[A-Za-z0-9_.-]+",
+    "CURRENT_TARGET": r"[A-Za-z0-9.-]+:[0-9]{1,5}",
+}
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.strip()
+    if not line or line.startswith("#"): continue
+    k, sep, v = line.partition("=")
+    val = shlex.split(v, posix=True)[0]
+    if k in ALLOWED and re.fullmatch(ALLOWED[k], val):
+        print(f"{k}={shlex.quote(val)}")
+PY
+)"
+check_tcp() {
+  local host="${1%:*}" port="${1##*:}"
+  timeout 4 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null
+}
+target="$PRIMARY_TARGET"
+if ! check_tcp "$PRIMARY_TARGET"; then
+  if check_tcp "$BACKUP_TARGET"; then
+    target="$BACKUP_TARGET"
+  fi
+fi
+if [[ "$target" != "$CURRENT_TARGET" ]]; then
+  host="${target%:*}"
+  port="${target##*:}"
+  /usr/local/bin/waga sec cascade bind "$host" "$port" "$FILTER_ARG" >/dev/null 2>&1 || exit 1
+  sed -i "s#^CURRENT_TARGET=.*#CURRENT_TARGET="$target"#" "$CFG"
+  logger -t waga-cascade-watch "Switched cascade target to $target"
+fi
+SCRIPT
+      chmod 755 "$bin"
+      cat >"$svc" <<EOF
+[Unit]
+Description=WAGA Cascade Bridge Failover Watchdog
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$bin
+EOF
+      cat >"$tmr" <<EOF
+[Unit]
+Description=Run WAGA Cascade Watchdog every minute
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=60s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+EOF
+      systemctl daemon-reload
+      systemctl enable --now waga-cascade-watch.timer
+      say "Автопереключение каскада включено: $pri -> резерв $bak (проверка каждые 60 сек)."
+      ;;
+    off)
+      systemctl disable --now waga-cascade-watch.timer 2>/dev/null || true
+      rm -f "$svc" "$tmr" "$bin"
+      systemctl daemon-reload
+      say "Автопереключение каскада отключено."
+      ;;
+    status|*)
+      systemctl is-active --quiet waga-cascade-watch.timer && say "Статус cascade-watch: АКТИВЕН" || say "Статус cascade-watch: ВЫКЛЮЧЕН"
+      [[ -f "$cfg" ]] && cat "$cfg"
+      ;;
+  esac
+}
+
+sec_tg_backup() { # on <bot_token> <chat_id> [passphrase] | now | off
+  local cmd="${1:-now}"
+  local cfg="/etc/waga/tg-backup.env"
+  local bin="/usr/local/bin/waga-tg-backup.sh"
+  local svc="/etc/systemd/system/waga-tg-backup.service"
+  local tmr="/etc/systemd/system/waga-tg-backup.timer"
+  case "$cmd" in
+    on)
+      local tok="${2:-}" chat="${3:-}" pass="${4:-}"
+      [[ "$tok" =~ ^[0-9]+:[A-Za-z0-9_-]{30,}$ ]] || die "Укажите корректный Telegram Bot Token."
+      [[ "$chat" =~ ^-?[0-9]+$ ]] || die "Укажите числовой Chat ID."
+      [[ -n "$pass" ]] || pass=$(openssl rand -base64 24)
+      install -d -m 700 /etc/waga
+      cat >"$cfg" <<EOF
+TG_BOT_TOKEN="$tok"
+TG_CHAT_ID="$chat"
+BACKUP_PASS="$pass"
+EOF
+      chmod 600 "$cfg"
+      cat >"$bin" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+CFG="/etc/waga/tg-backup.env"
+[[ -f "$CFG" ]] || exit 0
+eval "$(python3 - "$CFG" <<'PY'
+import re, shlex, sys
+ALLOWED = {
+    "TG_BOT_TOKEN": r"[0-9]+:[A-Za-z0-9_-]{30,}",
+    "TG_CHAT_ID": r"-?[0-9]+",
+    "BACKUP_PASS": r"[^\s"'`$\]{8,128}",
+}
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.strip()
+    if not line or line.startswith("#"): continue
+    k, sep, v = line.partition("=")
+    val = shlex.split(v, posix=True)[0]
+    if k in ALLOWED and re.fullmatch(ALLOWED[k], val):
+        print(f"{k}={shlex.quote(val)}")
+PY
+)"
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+stamp=$(date +%Y%m%d-%H%M)
+host=$(hostname -s)
+arc="$tmp/waga-backup-${host}-${stamp}.tar.gz.enc"
+tar -czf - /etc/x-ui/x-ui.db /etc/waga-sub /etc/waga 2>/dev/null |   openssl enc -aes-256-cbc -pbkdf2 -salt -pass pass:"$BACKUP_PASS" -out "$arc"
+curl -fsS -F "chat_id=$TG_CHAT_ID"   -F "caption=🔐 WAGA Backup (${host}) · ${stamp}"   -F "document=@$arc"   "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" >/dev/null
+SCRIPT
+      chmod 755 "$bin"
+      cat >"$svc" <<EOF
+[Unit]
+Description=WAGA Encrypted Telegram Backup
+
+[Service]
+Type=oneshot
+ExecStart=$bin
+EOF
+      cat >"$tmr" <<EOF
+[Unit]
+Description=Daily WAGA Backup to Telegram
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=900
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+      systemctl daemon-reload
+      systemctl enable --now waga-tg-backup.timer
+      say "Ежедневный зашифрованный бэкап в Telegram настроен (04:00)."
+      say "Пароль расшифровки (сохраните!): $pass"
+      ;;
+    now)
+      [[ -x "$bin" ]] || die "Сначала настройте: waga sec tg-backup on <BOT_TOKEN> <CHAT_ID>"
+      "$bin" && say "Резервная копия отправлена в Telegram."
+      ;;
+    off)
+      systemctl disable --now waga-tg-backup.timer 2>/dev/null || true
+      rm -f "$svc" "$tmr" "$bin"
+      systemctl daemon-reload
+      say "Автобэкап в Telegram отключён."
+      ;;
+  esac
+}
+
+net_xhttp_preset() { # mobile|home|stealth
+  local mode="${1:-mobile}"
+  [[ -f /etc/x-ui/x-ui.db ]] || die "База /etc/x-ui/x-ui.db не найдена."
+  local pad="100-1000" max_post="1000000" min_int="30"
+  case "$mode" in
+    mobile)  pad="256-1200"; max_post="500000";  min_int="20" ;;
+    home)    pad="64-512";   max_post="2000000"; min_int="50" ;;
+    stealth) pad="512-2048"; max_post="262144";  min_int="15" ;;
+    *) die "Доступные пресеты XHTTP: mobile | home | stealth" ;;
+  esac
+  cp -a /etc/x-ui/x-ui.db "/etc/x-ui/x-ui.db.bak-xhttp-$(date +%Y%m%d%H%M%S)"
+  python3 - "$pad" "$max_post" "$min_int" <<'PY'
+import json, sqlite3, sys
+pad, max_post, min_int = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+db = sqlite3.connect("/etc/x-ui/x-ui.db")
+cnt = 0
+for row_id, raw in db.execute("SELECT id, stream_settings FROM inbounds WHERE protocol='vless'"):
+    st = json.loads(raw or "{}")
+    if st.get("network") == "xhttp":
+        xh = st.setdefault("xhttpSettings", {})
+        xh["xPaddingBytes"] = pad
+        xh["scMaxEachPostBytes"] = max_post
+        xh["scMinPostsIntervalMs"] = min_int
+        db.execute("UPDATE inbounds SET stream_settings=? WHERE id=?", (json.dumps(st, ensure_ascii=False), row_id))
+        cnt += 1
+db.commit()
+db.close()
+print(f"Обновлено XHTTP-инбаундов: {cnt} (xPaddingBytes={pad}, scMaxEachPostBytes={max_post})")
+PY
+  systemctl restart x-ui
+  say "Пресет XHTTP '$mode' применён (x-ui перезапущен)."
+}
+

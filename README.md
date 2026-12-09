@@ -3,10 +3,10 @@
 <!-- Обложка проекта -->
 <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/banner.webp" alt="WAGA · Дядя Вова VPN Banner" width="900" style="border-radius: 12px;" />
 
-# 🚀 WAGA · Дядя Вова VPN `v1.4.1`
+# 🚀 WAGA · Дядя Вова VPN `v1.5.0`
 
-[![Core](https://img.shields.io/badge/Xray-v26.6.27-00B4D8?style=for-the-badge&logo=go&logoColor=white)](https://github.com/XTLS/Xray-core)
-[![Panel](https://img.shields.io/badge/3X--UI-v3.9.0-7B2CBF?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/MHSanaei/3x-ui)
+[![Core](https://img.shields.io/badge/Xray-v26.11.9-00B4D8?style=for-the-badge&logo=go&logoColor=white)](https://github.com/XTLS/Xray-core)
+[![Panel](https://img.shields.io/badge/3X--UI-v3.12.0-7B2CBF?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/MHSanaei/3x-ui)
 [![OS](https://img.shields.io/badge/OS-Ubuntu_22.04%2F24.04_%7C_Debian_12%2F13-E95420?style=for-the-badge&logo=ubuntu&logoColor=white)](#)
 [![Security](https://img.shields.io/badge/Signed-Ed25519_%2B_SHA256-2EC4B6?style=for-the-badge&logo=shieldsdotio&logoColor=white)](#)
 
@@ -17,7 +17,7 @@
 
 ---
 
-> **WAGA** — это не просто «ещё один скрипт установки VPN», а полноценный **центр управления личным сервером** на базе **3X-UI v3.9.0 + Xray v26.6.27 + Nginx (SNI 443) + waga-sub**.
+> **WAGA** — это не просто «ещё один скрипт установки VPN», а полноценный **центр управления личным сервером** на базе **3X-UI v3.12.0 + Xray v26.11.9 + Nginx (SNI 443) + waga-sub**.
 >
 > Забудьте о часах ручной настройки конфигов, сертификатов, фаервола и подписок. **WAGA** разворачивает всё за пару минут одной командой и берёт на себя самое сложное:
 >
@@ -27,9 +27,9 @@
 > - ⚙️ **Всё под рукой в одном меню** — управление пользователями, тест скорости, мониторинг онлайна, защита Fail2ban + 2FA, тюнинг ядра BBR и резервные копии доступны в удобном консольном интерфейсе `waga`.
 
 <div align="center">
-  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="WAGA v1.4.1 — Центр управления сервером" width="760"/>
+  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="WAGA v1.5.0 — Центр управления сервером" width="760"/>
   <br/>
-  <sub><i>Интерактивный центр управления сервером WAGA v1.4.1</i></sub>
+  <sub><i>Интерактивный центр управления сервером WAGA v1.5.0</i></sub>
 </div>
 
 ---
@@ -44,16 +44,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/mai
 
 ---
 
-## ✨ Что нового в `v1.4.1`
+## ✨ Что нового в `v1.5.0`
 
-- **🔐 Подпись релизов Ed25519 (`SHA256SUMS.sig`):** каждый релиз автоматически подписывается в CI/CD, а `waga update` проверяет подпись встроенным публичным ключом перед обновлением.
-- **🛡 Харденинг конфигурации и защита от ошибок:**
-  - Чтение `/etc/waga/ddns.env` переведено на строгую проверку по белому списку ключей и значений (без выполнения `source` от `root`).
-  - В `waga sec cascade bind` добавлена защита от случайного перезаписывания всей базы: требуется явный фильтр по названию или флаг `--all`, а также поддерживается режим предпросмотра `--dry-run`.
-- **📱 Адаптация под мобильный интернет и CGNAT:**
-  - Из фильтров Fail2ban для Nginx исключён код `404`, чтобы клиенты не получали ложные блокировки при запросах несуществующих путей.
-  - Лимиты Nginx по умолчанию смягчены для сетей с общими IP-адресами (`20r/s`, `burst=40`, `conn=60`).
-- **🔧 Исправления подписки и автотесты:** исправлена передача заголовка `cache-control` в `waga-sub.py`, в GitHub Actions добавлены E2E-проверки безопасности и согласованности версий.
+- **🚀 Обновление ядер до актуальных релизов:** панель **3X-UI v3.12.0** (поддержка native kernel-mode для AmneziaWG и усиленный sandbox) + ядро **Xray-core v26.11.9** (постквантовое шифрование VLESS, улучшенный XHTTP).
+- **🔄 Автопереключение каскадных мостов (`waga sec cascade-watch`):** фоновый watchdog проверяет доступность входного VPS каждую минуту и автоматически переключает клиентов на резервный мост при блокировке основного.
+- **📲 Веб-страница подписки для браузера (`waga-sub`):** при открытии ссылки подписки в браузере пользователь видит удобную страницу с остатком трафика, сроком действия и кнопками импорта в **Happ**, **Incy** и **v2rayNG** в один клик.
+- **🔐 Зашифрованные авто-бэкапы в Telegram (`waga sec tg-backup`):** ежедневное резервное копирование `x-ui.db`, конфигураций `waga-sub` и ключей в AES-256-CBC с отправкой в ваш Telegram.
+- **🎛 Пресеты XHTTP против ТСПУ (`waga net xhttp-preset`):** быстрое переключение параметров `xPaddingBytes` и фрагментации под мобильные сети (`mobile`), домашний интернет (`home`) или усиленную маскировку (`stealth`).
+- **🛡 Подпись релизов Ed25519 и харденинг:** проверка `SHA256SUMS.sig` при `waga update`, безопасный парсер `ddns.env` и режим `--dry-run` в `waga sec cascade bind`.
 
 ---
 
@@ -154,7 +152,7 @@ waga sec cascade add mk 8443 138.124.252.98 443 both
 
 Команда создаёт службы `waga-cascade-<имя>-tcp.service` и `waga-cascade-<имя>-udp.service` (с `UDP4-LISTEN`) и открывает порты в `ufw`.
 
-### 2. Автопривязка инбаундов и подписки (`v1.4.1`)
+### 2. Автопривязка инбаундов и подписки (`v1.5.0`)
 
 Для защиты от случайного изменения всех подключений команда требует указать фильтр по названию или флаг `--all`, а перед записью можно выполнить сухой прогон `--dry-run`:
 

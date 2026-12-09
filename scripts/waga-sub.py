@@ -1,3 +1,38 @@
+import urllib.parse
+
+WAGA_BROWSER_HTML = '<!doctype html>\n<html lang="ru">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>WAGA · Подписка VPN</title>\n<style>\n  :root { color-scheme: dark; }\n  body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#0b0f17; color:#e5e7eb; display:flex; justify-content:center; padding:24px 16px; }\n  .card { width:100%; max-width:520px; background:#111827; border:1px solid #1f2937; border-radius:16px; padding:24px; box-shadow:0 20px 40px rgba(0,0,0,.45); }\n  h1 { margin:0 0 6px; font-size:22px; display:flex; align-items:center; gap:8px; }\n  .sub { color:#9ca3af; font-size:14px; margin:0 0 20px; }\n  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:20px; }\n  .stat { background:#0f172a; border:1px solid #1e293b; border-radius:10px; padding:12px; }\n  .stat span { display:block; font-size:12px; color:#94a3b8; }\n  .stat b { font-size:16px; color:#f8fafc; margin-top:4px; display:block; }\n  .btns { display:flex; flex-direction:column; gap:10px; }\n  a.btn, button.btn { display:flex; align-items:center; justify-content:center; gap:8px; padding:12px 16px; border-radius:10px; text-decoration:none; font-weight:600; font-size:15px; border:none; cursor:pointer; }\n  .primary { background:#2563eb; color:#fff; }\n  .secondary { background:#1e293b; color:#e2e8f0; border:1px solid #334155 !important; }\n  .urlbox { margin-top:16px; background:#090d16; border:1px solid #1e293b; border-radius:8px; padding:10px; font-family:monospace; font-size:12px; word-break:break-all; color:#93c5fd; }\n  .note { margin-top:14px; font-size:12px; color:#64748b; text-align:center; }\n</style>\n</head>\n<body>\n<div class="card">\n  <h1>🚀 WAGA · Дядя Вова VPN</h1>\n  <p class="sub">Персональная подписка с умной маршрутизацией RoscomVPN</p>\n  <div class="grid">\n    <div class="stat"><span>Трафик</span><b>{traffic_text}</b></div>\n    <div class="stat"><span>Срок действия</span><b>{expire_text}</b></div>\n  </div>\n  <div class="btns">\n    <a class="btn primary" href="happ://add/{sub_url_enc}">📲 Импортировать в Happ</a>\n    <a class="btn secondary" href="incy://add/{sub_url_enc}">📱 Импортировать в Incy</a>\n    <a class="btn secondary" href="v2rayng://install-sub?url={sub_url_enc}&name=WAGA">🤖 Импортировать в v2rayNG</a>\n    <button class="btn secondary" onclick="navigator.clipboard.writeText(\'{sub_url}\');this.textContent=\'✅ Ссылка скопирована\'">📋 Скопировать ссылку подписки</button>\n  </div>\n  <div class="urlbox">{sub_url}</div>\n  <div class="note">Если вы открыли эту страницу в браузере, нажмите кнопку нужного приложения выше.</div>\n</div>\n</body>\n</html>'
+
+def _is_browser_request(user_agent: str, accept_hdr: str) -> bool:
+    ua = (user_agent or '').lower()
+    if any(app in ua for app in ('happ', 'incy', 'v2ray', 'clash', 'mihomo', 'shadowrocket', 'streisand', 'sing-box', 'nekobox', 'curl', 'wget')):
+        return False
+    return 'text/html' in (accept_hdr or '').lower() and any(b in ua for b in ('mozilla/', 'chrome/', 'safari/', 'firefox/', 'edg/'))
+
+def _render_browser_page(sub_url: str, userinfo_hdr: str = '') -> str:
+    traffic_text = 'Безлимит'
+    expire_text = 'Без срока'
+    if userinfo_hdr:
+        kv = dict(part.strip().split('=', 1) for part in userinfo_hdr.split(';') if '=' in part)
+        try:
+            used = int(kv.get('upload', 0)) + int(kv.get('download', 0))
+            total = int(kv.get('total', 0))
+            if total > 0:
+                traffic_text = f'{used / (1024**3):.1f} / {total / (1024**3):.1f} ГБ'
+            else:
+                traffic_text = f'{used / (1024**3):.1f} ГБ / ∞'
+            exp = int(kv.get('expire', 0))
+            if exp > 0:
+                import datetime
+                expire_text = datetime.datetime.fromtimestamp(exp).strftime('%d.%m.%Y')
+        except Exception:
+            pass
+    return WAGA_BROWSER_HTML.format(
+        sub_url=sub_url,
+        sub_url_enc=urllib.parse.quote(sub_url, safe=''),
+        traffic_text=traffic_text,
+        expire_text=expire_text,
+    )
+
 #!/usr/bin/env python3
 """Подписка с учётом приложения – посредник перед подпиской 3X-UI.
 
