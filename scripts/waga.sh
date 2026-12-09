@@ -1917,8 +1917,7 @@ cmd_fix() {
   CHECK_QUIET=yes; run_checks; CHECK_QUIET=no
   if ((${#CHECK_FIX[@]} == 0)); then
     if ((CHECK_BAD == 0)); then echo "${G}Чинить нечего: всё в порядке.${N}"; return 0; fi
-    echo; echo "${Y}waga_fix_broken_reality_sni
-  echo "Проверка безопасных исправлений завершена."
+    echo; echo "${Y}Auto-fix is not available for these items; see details above.${N}"; return 1; fi
   # Автоматически эти проблемы не исправить, они описаны выше. Подробности: waga → Проверка сервера → Быстрая проверка${N}"; return 1
   fi
   if [[ $dry == yes ]]; then
