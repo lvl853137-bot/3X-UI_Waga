@@ -12,10 +12,11 @@
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.4.0"
+WAGA_VERSION="1.4.1"
 WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 # Файлы новой версии берём из её тега, а не из меняющейся ветки main.
-waga_ref_raw() { echo "https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/v$1"; }
+waga_rel_dl() { echo "https://github.com/lvl853137-bot/3X-UI_Waga/releases/download/v$1"; }
+
 
 XUI_ENV=/etc/x-ui/install-result.env
 WAGA_ENV=/etc/waga/waga.env
@@ -659,7 +660,9 @@ cmd_del() {
 
 # Открытый SSH-ключ (ssh-ed25519) для проверки подписанных релизов WAGA.
 # Оставьте пустым, если обновления не используются, или впишите свой ключ:
-WAGA_SIGNERS=()
+WAGA_SIGNERS=(
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKtGDvOcpjaoITjaSKq2pDwpNtJuql1r+gc5Hf+Z7fY3"
+)
 WAGA_SIG_NS="waga-vpn-release"
 WAGA_SIG_ID="releases@waga"
 WAGA_MANUAL=/etc/waga/manual-update
@@ -711,8 +714,8 @@ fetch_release() { # версия каталог
   local v=$1 d=$2 raw f sum k
   ((${#WAGA_SIGNERS[@]})) || { warn "В этой сборке waga нет ключа подписи – проверить обновление нечем."; return 1; }
   command -v ssh-keygen >/dev/null || { warn "Нет ssh-keygen (пакет openssh-client) – подпись не проверить."; return 1; }
-  raw=$(waga_ref_raw "$v")
-  curl -fsSL --retry 3 -o "$d/SHA256SUMS" "$raw/SHA256SUMS" && curl -fsSL --retry 3 -o "$d/SHA256SUMS.sig" "$raw/SHA256SUMS.sig" \
+  raw=$(waga_ref_raw "$v"); rel=$(waga_rel_dl "$v")
+  curl -fsSL --retry 3 -o "$d/SHA256SUMS" "$rel/SHA256SUMS" && curl -fsSL --retry 3 -o "$d/SHA256SUMS.sig" "$rel/SHA256SUMS.sig" \
     || { warn "Не удалось скачать подпись релиза $v."; return 1; }
   : >"$d/allowed_signers"
   for k in "${WAGA_SIGNERS[@]}"; do printf '%s namespaces="%s" %s\n' "$WAGA_SIG_ID" "$WAGA_SIG_NS" "$k" >>"$d/allowed_signers"; done
@@ -4142,7 +4145,7 @@ sec_f2b_write_jail() { # строка-ignoreip
   install -d -m 755 /etc/fail2ban/jail.d /etc/fail2ban/filter.d
   cat >"$SEC_F2B_SCAN" <<'EOF'
 [Definition]
-failregex = ^<HOST> - \S+ \[.*?\] "(?:GET|POST|HEAD|PUT|DELETE|OPTIONS|PATCH) .*? HTTP/\S+" (?:400|401|403|404|444) \d+
+failregex = ^<HOST> - \S+ \[.*?\] "(?:GET|POST|HEAD|PUT|DELETE|OPTIONS|PATCH) .*? HTTP/\S+" (?:400|401|403|444) \d+
             ^<HOST> - \S+ \[.*?\] "[^"]*" 444 0
 ignoreregex = /favicon\.ico|/robots\.txt
 EOF
@@ -4333,8 +4336,33 @@ sec_ddns_install_units() {
 set -euo pipefail
 ENV_FILE=/etc/waga/ddns.env
 [[ -f $ENV_FILE ]] || exit 0
-# shellcheck disable=SC1090
-. "$ENV_FILE"
+# Файл читаем не через source (исполнение от root), а белым списком ключей и значений.
+ddns_vars=$(python3 - "$ENV_FILE" <<'PY'
+import re, shlex, sys
+ALLOWED = {
+    "DDNS_MODE": r"(duckdns|url)",
+    "DDNS_DOMAIN": r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?",
+    "DDNS_TOKEN": r"[A-Za-z0-9-]{8,128}",
+    "DDNS_URL": r"https://[^\s\"'`$\\]{1,1000}",
+}
+try:
+    for raw in open(sys.argv[1], encoding="utf-8"):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        k, sep, v = line.partition("=")
+        if not sep or k not in ALLOWED:
+            raise ValueError("недопустимая строка: " + k)
+        parts = shlex.split(v, posix=True)
+        if len(parts) != 1 or not re.fullmatch(ALLOWED[k], parts[0]):
+            raise ValueError("недопустимое значение " + k)
+        print(k + "=" + shlex.quote(parts[0]))
+except Exception as e:
+    sys.stderr.write("WAGA DDNS: ddns.env отклонён: %s\n" % e)
+    sys.exit(1)
+PY
+) || exit 1
+eval "$ddns_vars"
 
 ip=""
 for u in https://api.ipify.org https://ipv4.icanhazip.com https://ifconfig.me/ip; do
@@ -4442,16 +4470,16 @@ sec_ratelimit_status() {
     rate=$(sed -n 's/.*rate=\([^; ]*\).*/\1/p' "$SEC_NGX_ZONES" | head -1)
     burst=$(sed -n 's/.*burst=\([0-9]*\).*/\1/p' "$SEC_NGX_LIM_DIR/10-limit.conf" | head -1)
     conn=$(awk '$1 == "limit_conn" {sub(/;/,"",$3); print $3; exit}' "$SEC_NGX_LIM_DIR/10-limit.conf")
-    printf '%s\n' "${G}✅${N} Rate limiting в Nginx: включён (rate=${rate:-5r/s}, burst=${burst:-10}, limit_conn=${conn:-20})"
+    printf '%s\n' "${G}✅${N} Rate limiting в Nginx: включён (rate=${rate:-20r/s}, burst=${burst:-10}, limit_conn=${conn:-20})"
   else
     printf '%s\n' "${D}ℹ ${N} Rate limiting в Nginx: выключен"
   fi
 }
 
 sec_ratelimit_on() { # [rate] [burst] [conn]
-  local rate=${1:-5r/s} burst=${2:-10} conn=${3:-20} bak_z="" bak_l=""
+  local rate=${1:-20r/s} burst=${2:-40} conn=${3:-60} bak_z="" bak_l=""
   [[ ${SINGLE:-no} == yes && -f $PANEL_CONF ]] || die "Rate limiting Nginx работает в режиме «всё на 443»."
-  [[ $rate =~ ^[0-9]+r/[sm]$ ]] || die "Неверный формат rate (пример: 5r/s или 30r/m)."
+  [[ $rate =~ ^[0-9]+r/[sm]$ ]] || die "Неверный формат rate (пример: 20r/s или 30r/m)."
   [[ $burst =~ ^[0-9]{1,3}$ && $conn =~ ^[0-9]{1,3}$ ]] || die "burst и limit_conn должны быть целыми числами."
   sec_nginx_ensure_hooks
   [[ -f $SEC_NGX_ZONES ]] && { bak_z=$(mktemp); cp -p "$SEC_NGX_ZONES" "$bak_z"; }
@@ -5030,14 +5058,14 @@ s_domain() {
 s_ratelimit() {
   sec_ratelimit_status
   echo
-  ask_num "1 – включить (5r/s, burst=10, conn=20), 2 – включить со своими числами, 3 – выключить, Enter – назад: "
+  ask_num "1 – включить (20r/s, burst=40, conn=60), 2 – включить со своими числами, 3 – выключить, Enter – назад: "
   case $REPLY in
-    1) sec_ratelimit_on 5r/s 10 20 ;;
+    1) sec_ratelimit_on 20r/s 10 20 ;;
     2)
       local r b c
-      ask_tty "Лимит запросов [5r/s]: "; r=${REPLY:-5r/s}
-      ask_tty "Burst [10]: "; b=${REPLY:-10}
-      ask_tty "Максимум соединений с 1 IP [20]: "; c=${REPLY:-20}
+      ask_tty "Лимит запросов [20r/s]: "; r=${REPLY:-20r/s}
+      ask_tty "Burst [40]: "; b=${REPLY:-40}
+      ask_tty "Максимум соединений с 1 IP [60]: "; c=${REPLY:-60}
       sec_ratelimit_on "$r" "$b" "$c" ;;
     3) sec_ratelimit_off ;;
   esac
@@ -5063,7 +5091,7 @@ s_recommended() {
   echo "  • Автообновления безопасности ОС (unattended-upgrades, без перезагрузки)"
   echo "  • Fail2ban (sshd + nginx + ваш текущий SSH IP в ignoreip)"
   if [[ ${SINGLE:-no} == yes && -f $PANEL_CONF ]]; then
-    echo "  • Rate limiting в Nginx (5r/s, burst=10, limit_conn=20)"
+    echo "  • Rate limiting в Nginx (20r/s, burst=40, limit_conn=60)"
     echo "  • Жёсткие заголовки, запрет лишних методов и сброс 444 в Nginx"
   fi
   echo
@@ -5073,7 +5101,7 @@ s_recommended() {
   sec_updates_on
   sec_f2b_on
   if [[ ${SINGLE:-no} == yes && -f $PANEL_CONF ]]; then
-    sec_ratelimit_on 5r/s 10 20
+    sec_ratelimit_on 20r/s 10 20
     sec_headers_on auto
   fi
   echo
@@ -5194,31 +5222,36 @@ sec_cascade_del() {
 }
 
 
-sec_cascade_bind() {
-  local dest=${1:-} port=${2:-} flt=${3:-}
-  [[ -n $dest ]] || die "Укажите адрес/домен входного VPS (напр. bonbon.zanity.net)."
+sec_cascade_bind() { # адрес порт [фильтр|--all] [--dry-run]
+  local dest="" port="" flt="" dry=no all=no a
+  for a in "$@"; do
+    case $a in
+      --dry-run) dry=yes ;;
+      --all) all=yes ;;
+      *) if [[ -z $dest ]]; then dest=$a; elif [[ -z $port ]]; then port=$a; elif [[ -z $flt ]]; then flt=$a; else die "Лишний аргумент: $a"; fi ;;
+    esac
+  done
+  [[ -n $dest ]] || die "Укажите адрес/домен входного VPS (напр. vpn.example.com)."
   [[ $port =~ ^[0-9]+$ && $port -ge 1 && $port -le 65535 ]] || die "Укажите порт моста (напр. 8443)."
   [[ -f /etc/x-ui/x-ui.db ]] || die "База /etc/x-ui/x-ui.db не найдена."
-  cp -a /etc/x-ui/x-ui.db "/etc/x-ui/x-ui.db.bak-cascade-$(date +%Y%m%d%H%M%S)"
-  python3 - "$dest" "$port" "$flt" <<'PY'
+  [[ -n $flt || $all == yes ]] || die "Укажите фильтр по названию (напр. REALITY) или --all, чтобы изменить все подключения. Сначала можно проверить: добавьте --dry-run."
+  [[ $dry == yes ]] || cp -a /etc/x-ui/x-ui.db "/etc/x-ui/x-ui.db.bak-cascade-$(date +%Y%m%d%H%M%S)"
+  python3 - "$dest" "$port" "$flt" "$dry" <<'PY'
 import json, sqlite3, sys
 
-dest, port, flt = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+dest, port, flt, dry = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4] == "yes"
 db = sqlite3.connect("/etc/x-ui/x-ui.db")
 db.row_factory = sqlite3.Row
 upd_inb = 0
-upd_hosts = 0
-
 q = "SELECT id, remark, stream_settings FROM inbounds"
 params = ()
 if flt:
-    q += " WHERE remark LIKE ?"
-    params = (f"%{flt}%",)
-
+    q += " WHERE lower(remark) LIKE ?"
+    params = (f"%{flt.lower()}%",)
 for r in db.execute(q, params):
     st = json.loads(r["stream_settings"] or "{}")
-    ep = st.get("externalProxy")
-    if not isinstance(ep, list) or not ep:
+    ep = st.get("externalProxy") or []
+    if not ep:
         ep = [{"forceTls": "same", "dest": dest, "port": port, "remark": ""}]
     else:
         for item in ep:
@@ -5227,28 +5260,35 @@ for r in db.execute(q, params):
             item.setdefault("forceTls", "same")
             item.setdefault("remark", "")
     st["externalProxy"] = ep
+    print(f"  • [{r['id']}] {r['remark']}")
+    if dry:
+        upd_inb += 1
+        continue
     db.execute("UPDATE inbounds SET stream_settings=? WHERE id=?", (json.dumps(st, ensure_ascii=False), r["id"]))
     upd_inb += 1
 
-tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+upd_hosts = 0
+tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 if "hosts" in tables:
-    cols = [c[1] for c in db.execute("PRAGMA table_info(hosts)")]
+    hq = "SELECT id, remark, address FROM hosts"
+    hparams = ()
     if flt:
-        hq = "SELECT id, address, remark FROM hosts WHERE address LIKE ? OR remark LIKE ?"
-        hrows = db.execute(hq, (f"%{flt}%", f"%{flt}%")).fetchall()
-    else:
-        hrows = db.execute("SELECT id, address, remark FROM hosts").fetchall()
-    for hr in hrows:
-        if "port" in cols:
-            db.execute("UPDATE hosts SET address=?, port=? WHERE id=?", (dest, port, hr["id"]))
-        else:
+        hq += " WHERE lower(remark) LIKE ? OR lower(address) LIKE ?"
+        hparams = (f"%{flt.lower()}%", f"%{flt.lower()}%")
+    for hr in db.execute(hq, hparams):
+        if not dry:
             db.execute("UPDATE hosts SET address=? WHERE id=?", (dest, hr["id"]))
         upd_hosts += 1
 
+if dry:
+    db.close()
+    print(f"--dry-run: изменилось бы inbounds: {upd_inb}, записей hosts: {upd_hosts}. Ничего не записано.")
+    sys.exit(0)
 db.commit()
 db.close()
 print(f"Обновлено inbounds: {upd_inb}, записей hosts: {upd_hosts}")
 PY
+  [[ $dry == no ]] || return 0
   systemctl restart x-ui
   say "Привязка к мосту ${dest}:${port} применена (x-ui перезапущен)."
 }
@@ -5276,7 +5316,7 @@ s_cascade() {
       sec_cascade_del "$name"
       ;;
     3)
-      ask_tty "Домен или IP входного VPS (напр. bonbon.zanity.net): "; tip=${REPLY//[[:space:]]/}
+      ask_tty "Домен или IP входного VPS (напр. vpn.example.com): "; tip=${REPLY//[[:space:]]/}
       ask_tty "Порт моста (напр. 8443): "; lport=${REPLY//[[:space:]]/}
       ask_tty "Фильтр по названию/хосту (напр. Македония, Enter – все): "; name=${REPLY}
       sec_cascade_bind "$tip" "$lport" "$name"
@@ -5319,7 +5359,7 @@ cmd_sec() {
         *) die "waga sec domain [duckdns ДОМЕН ТОКЕН | url HTTPS_URL | tls | off | status]" ;;
       esac ;;
     ratelimit)
-      case ${1:-status} in on) sec_ratelimit_on "${2:-5r/s}" "${3:-10}" "${4:-20}" ;; off) sec_ratelimit_off ;; status) sec_ratelimit_status ;; *) die "waga sec ratelimit [on [rate] [burst] [conn] | off | status]" ;; esac ;;
+      case ${1:-status} in on) sec_ratelimit_on "${2:-20r/s}" "${3:-40}" "${4:-60}" ;; off) sec_ratelimit_off ;; status) sec_ratelimit_status ;; *) die "waga sec ratelimit [on [rate] [burst] [conn] | off | status]" ;; esac ;;
     2fa | totp)
       case ${1:-status} in on) sec_2fa_on ;; off) sec_2fa_off ;; status) sec_2fa_status ;; *) die "waga sec 2fa [on|off|status]" ;; esac ;;
     headers)

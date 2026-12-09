@@ -60,7 +60,7 @@ HAPP_HEADERS = ("routing", "routing-enable", "announce", "providerid", "new-url"
                 "sub-info-color", "sub-info-button-text", "sub-info-button-link",
                 "subscription-autoconnect", "subscription-autoconnect-type", "subscription-always-hwid-enable")
 PASS_HEADERS = ("content-type", "content-disposition", "profile-title", "profile-update-interval",
-                "profile-web-page-url", "subscription-userinfo", "support-url", "cache-control"
+                "profile-web-page-url", "subscription-userinfo", "support-url", "cache-control",
     "x-hwid-active", "x-hwid-limit", "x-hwid-used", "x-hwid-not-supported", "x-hwid-limit-exceeded",
 ) + HAPP_HEADERS
 

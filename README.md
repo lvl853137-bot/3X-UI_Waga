@@ -6,7 +6,7 @@
 # 🚀 WAGA · Дядя Вова VPN `v1.4.1`
 
 [![Core](https://img.shields.io/badge/Xray-v26.6.27-00B4D8?style=for-the-badge&logo=go&logoColor=white)](https://github.com/XTLS/Xray-core)
-[![Panel](https://img.shields.io/badge/3X--UI-v3.9.0-7B2CBF?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/Morytyann/3X-UI)
+[![Panel](https://img.shields.io/badge/3X--UI-v3.9.0-7B2CBF?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/MHSanaei/3x-ui)
 [![OS](https://img.shields.io/badge/OS-Ubuntu_22.04%2F24.04_%7C_Debian_12%2F13-E95420?style=for-the-badge&logo=ubuntu&logoColor=white)](#)
 [![Anti-DPI](https://img.shields.io/badge/Anti--DPI-Cascade_%2B_Routing-2EC4B6?style=for-the-badge&logo=shieldsdotio&logoColor=white)](#)
 
@@ -143,7 +143,7 @@ waga sec cascade add mk 8443 138.124.252.98 443 both
 Вместо ручной правки JSON и SQLite выполните на сервере с панелью (или выберите пункт **3** в `waga → 4 → 13`):
 
 ```bash
-waga sec cascade bind bonbon.zanity.net 8443 Македония
+waga sec cascade bind bridge.example.com 8443 Македония
 ```
 
 Скрипт сделает резервную копию `/etc/x-ui/x-ui.db`, обновит `externalProxy` и таблицу `hosts` для подходящих записей и перезапустит `x-ui`.
