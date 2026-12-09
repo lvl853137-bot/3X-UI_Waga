@@ -1,6 +1,8 @@
+import http.server
 import importlib.util
 import io
 import pathlib
+import threading
 import time
 import urllib.error
 
@@ -111,10 +113,74 @@ def test_monotonic_deadline_enforced_on_slow_stream():
     _expect_raises(TimeoutError, mod.waga_read_stream_bounded, io.BytesIO(b"hello"), expired_deadline)
 
 
+def test_hardened_urlopen_end_to_end():
+    mod = _load_sub_module()
+
+    class MockUpstream(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+                self.end_headers()
+                return
+            assert "X-Evil-Header" not in self.headers
+            assert self.headers.get("User-Agent") == "waga-sub/hiddify"
+            assert self.headers.get("x-hwid") == "dev-01"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Cache-Control", "public, max-age=9999")
+            self.end_headers()
+            self.wfile.write(b"vless://verified-payload")
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockUpstream)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        req = mod._waga_urlrequest.Request(
+            f"{base}/sub/user1",
+            headers={
+                "User-Agent": "HiddifyNext/2.5.7",
+                "X-HWID": "dev-01",
+                "X-Evil-Header": "drop-me",
+            },
+        )
+        with mod._waga_hardened_urlopen(req, timeout=5.0, configured_base=base) as resp:
+            assert resp.read() == b"vless://verified-payload"
+            assert resp.headers["Cache-Control"] == "private, no-store, no-cache, must-revalidate, max-age=0"
+
+        # Проверка блокировки 302 редиректа
+        redir_req = mod._waga_urlrequest.Request(f"{base}/redirect")
+        _expect_raises(
+            urllib.error.HTTPError,
+            mod._waga_hardened_urlopen,
+            redir_req,
+            timeout=5.0,
+            configured_base=base,
+        )
+
+        # Проверка блокировки чужого порта / SSRF
+        _expect_raises(
+            mod.WagaSecurityError,
+            mod._waga_hardened_urlopen,
+            "http://127.0.0.1:22/",
+            timeout=5.0,
+            configured_base=base,
+        )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 if __name__ == "__main__":
     test_ssrf_blocks_non_loopback_and_scheme_mismatch()
     test_ssrf_redirect_handler_blocks_redirects()
     test_header_allowlist_and_sanitization()
     test_user_agent_normalization_and_cache_headers()
     test_monotonic_deadline_enforced_on_slow_stream()
-    print("ALL 5 P0 HARDENING TESTS PASSED!")
+    test_hardened_urlopen_end_to_end()
+    print("ALL 6 P0 HARDENING TESTS PASSED!")

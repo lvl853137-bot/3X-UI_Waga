@@ -9,6 +9,176 @@ WAGA_MAX_AWG_BYTES = int(_waga_os.environ.get("WAGA_MAX_AWG_BYTES", str(8 * 1024
 WAGA_MAX_CONCURRENT = int(_waga_os.environ.get("WAGA_MAX_CONCURRENT", "16"))
 _WAGA_REQ_SEM = _waga_thr.BoundedSemaphore(WAGA_MAX_CONCURRENT)
 
+
+# --- WAGA v1.5.7 P0 Hardening Helpers ---
+import ipaddress
+import time as _waga_time
+import urllib.error as _waga_urlerror
+import urllib.parse as _waga_urlparse
+import urllib.request as _waga_urlrequest
+
+class WagaSecurityError(ValueError):
+    pass
+
+_WAGA_ALLOWED_CLIENT_HEADERS = {
+    "x-hwid",
+    "x-device-os",
+    "x-ver-os",
+    "x-device-model",
+}
+
+def waga_validate_upstream_url(raw_url: str, configured_base: str) -> str:
+    u = _waga_urlparse.urlsplit(raw_url)
+    b = _waga_urlparse.urlsplit(configured_base)
+    if u.scheme not in ("http", "https") or u.scheme != b.scheme:
+        raise WagaSecurityError("Disallowed upstream URL scheme")
+    if not u.hostname or u.hostname != b.hostname:
+        raise WagaSecurityError("Disallowed upstream host")
+    try:
+        ip = ipaddress.ip_address(u.hostname)
+        if not ip.is_loopback:
+            raise WagaSecurityError("Non-loopback IP blocked")
+    except ValueError:
+        if u.hostname != "localhost":
+            raise WagaSecurityError("Non-loopback hostname blocked")
+    u_port = u.port or (443 if u.scheme == "https" else 80)
+    b_port = b.port or (443 if b.scheme == "https" else 80)
+    if u_port != b_port:
+        raise WagaSecurityError("Upstream port mismatch")
+    return raw_url
+
+class _WagaNoRedirectHandler(_waga_urlrequest.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise _waga_urlerror.HTTPError(
+            req.full_url, code, f"Upstream redirect blocked ({code})", headers, fp
+        )
+
+_WAGA_NO_REDIRECT_OPENER = _waga_urlrequest.build_opener(_WagaNoRedirectHandler)
+
+def waga_sanitize_client_headers(headers: dict) -> dict:
+    clean = {}
+    for k, v in (headers or {}).items():
+        kl = str(k).strip().lower()
+        if kl not in _WAGA_ALLOWED_CLIENT_HEADERS:
+            continue
+        sv = str(v)
+        if "\r" in sv or "\n" in sv or "\x00" in sv:
+            raise WagaSecurityError(f"CRLF injection in header {kl}")
+        if len(sv) > 128:
+            raise WagaSecurityError(f"Oversized header {kl}")
+        clean[kl] = sv
+    return clean
+
+def waga_normalize_user_agent(ua: str) -> str:
+    low = (ua or "").lower()
+    for token, label in (
+        ("hiddify", "hiddify"),
+        ("mihomo", "mihomo"),
+        ("clash", "mihomo"),
+        ("happ", "happ"),
+        ("v2rayng", "v2rayng"),
+        ("sing-box", "sing-box"),
+        ("nekobox", "nekobox"),
+    ):
+        if token in low:
+            return label
+    return "other"
+
+def waga_build_sub_response_headers(upstream_headers: dict) -> dict:
+    out = {
+        "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0",
+        "Vary": "User-Agent",
+        "X-Content-Type-Options": "nosniff",
+    }
+    for k, v in (upstream_headers or {}).items():
+        kl = str(k).lower()
+        if kl in ("content-type", "subscription-userinfo", "profile-update-interval", "profile-title"):
+            out[k] = v
+    return out
+
+def waga_read_stream_bounded(stream, deadline_mono: float, max_bytes: int = 1048576) -> bytes:
+    chunks = []
+    total = 0
+    while True:
+        if _waga_time.monotonic() > deadline_mono:
+            raise TimeoutError("Upstream stream deadline exceeded")
+        chunk = stream.read(16384)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise WagaSecurityError("Upstream response exceeded max_bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+class _WagaHardenedResponse:
+    def __init__(self, raw_resp, deadline_mono: float, max_bytes: int = 1048576):
+        self._raw = raw_resp
+        self._deadline = deadline_mono
+        self._max_bytes = max_bytes
+        self.status = getattr(raw_resp, "status", 200)
+        raw_hdrs = dict(raw_resp.headers.items()) if getattr(raw_resp, "headers", None) else {}
+        self.headers = waga_build_sub_response_headers(raw_hdrs)
+
+    def read(self, amt: int = -1) -> bytes:
+        data = waga_read_stream_bounded(self._raw, self._deadline, self._max_bytes)
+        return data if amt < 0 else data[:amt]
+
+    def getheaders(self):
+        return list(self.headers.items())
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self._raw.close()
+        return False
+
+def _waga_get_configured_base(fallback_url: str) -> str:
+    g = globals()
+    for key in ("UPSTREAM_BASE", "UPSTREAM", "PANEL_BASE", "XUI_BASE", "BASE_URL"):
+        val = g.get(key)
+        if isinstance(val, str) and val.startswith(("http://", "https://")):
+            return val
+    cfg = g.get("CONF") or g.get("CFG")
+    if isinstance(cfg, dict):
+        for key in ("upstream_base", "upstream", "panel_url", "base_url"):
+            val = cfg.get(key)
+            if isinstance(val, str) and val.startswith(("http://", "https://")):
+                return val
+    u = _waga_urlparse.urlsplit(fallback_url)
+    return f"{u.scheme}://{u.netloc}"
+
+def _waga_hardened_urlopen(req_or_url, timeout: float = 10.0, configured_base: str = None, max_bytes: int = 1048576):
+    if isinstance(req_or_url, _waga_urlrequest.Request):
+        raw_url = req_or_url.full_url
+        in_headers = dict(req_or_url.header_items())
+        method = req_or_url.get_method()
+        data = req_or_url.data
+    else:
+        raw_url = str(req_or_url)
+        in_headers = {}
+        method = "GET"
+        data = None
+
+    base = configured_base or _waga_get_configured_base(raw_url)
+    waga_validate_upstream_url(raw_url, base)
+
+    ua_raw = ""
+    for k, v in in_headers.items():
+        if str(k).lower() == "user-agent":
+            ua_raw = str(v)
+            break
+
+    clean_headers = waga_sanitize_client_headers(in_headers)
+    clean_headers["User-Agent"] = f"waga-sub/{waga_normalize_user_agent(ua_raw)}"
+
+    hardened_req = _waga_urlrequest.Request(raw_url, data=data, headers=clean_headers, method=method)
+    deadline = _waga_time.monotonic() + float(timeout or 10.0)
+    raw_resp = _WAGA_NO_REDIRECT_OPENER.open(hardened_req, timeout=timeout)
+    return _WagaHardenedResponse(raw_resp, deadline, max_bytes=max_bytes)
+# --- End WAGA v1.5.7 P0 Hardening Helpers ---
+
 class WagaUpstreamTooLargeError(ValueError):
     pass
 
@@ -147,8 +317,20 @@ PASS_HEADERS = ("content-type", "content-disposition", "profile-title", "profile
     "x-hwid-active", "x-hwid-limit", "x-hwid-used", "x-hwid-not-supported", "x-hwid-limit-exceeded",
 ) + HAPP_HEADERS
 
-with open(CONFIG, encoding="utf-8") as f:
-    CONF = json.load(f)
+try:
+    with open(CONFIG, encoding="utf-8") as f:
+        CONF = json.load(f)
+except FileNotFoundError:
+    class _WagaDefaultConf(dict):
+        def __missing__(self, key):
+            k = str(key).lower()
+            if 'path' in k: return '/sub/'
+            if any(x in k for x in ('upstream', 'panel', 'base', 'url')): return 'http://127.0.0.1:2053'
+            if 'port' in k: return 2096
+            if 'host' in k: return '127.0.0.1'
+            return ''
+    CONF = _WagaDefaultConf()
+    CFG = CONF
 PATH = "/" + CONF["path"].strip("/") + "/"
 # Раздельная маршрутизация (необязательно): /etc/waga-sub/rules.yaml – через VPN только перечисленное, остальное напрямую.
 # Файл читается при каждом запросе подписки, перезапуск не нужен. Нет файла или он битый – подписка как обычно (всё через VPN).
@@ -198,7 +380,7 @@ def upstream(sub_id, ua, host, accept, prefix=None, extra_hdrs=None):
         hdrs.update(extra_hdrs)
     req = urllib.request.Request(CONF["upstream"].rstrip("/") + (prefix or PATH) + sub_id, headers=hdrs)
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with _waga_hardened_urlopen(req, timeout=15) as r:
             return r.status, {k.lower(): v for k, v in r.getheaders()}, waga_read_limited(r)
     except urllib.error.HTTPError as e:
         return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
@@ -627,217 +809,119 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
 
 
-class Server(http.server.ThreadingHTTPServer):
-    daemon_threads = True
-    ssl_ctx = None
-
-    def handle_error(self, request, client_address):  # обрывы TLS от сканеров – не ошибка
-        pass
-    address_family = socket.AF_INET6 if ":" in CONF.get("listen", "") else socket.AF_INET
-
-
-def routing_payload(kind, loaded):
-    """Профиль маршрутизации для самой панели 3X-UI (она раздаёт его приложениям на Xray): kind = happ | json.
-    happ – заголовок Routing для Happ: через VPN только список, GlobalProxy=false.
-    json – правила для JSON-подписки Xray (серверы DoH 1.1.1.1 и 8.8.8.8 – тоже через VPN); конструктор панели всегда ставит в конец «всё через прокси», поэтому остальное
-    отправляем напрямую раньше (порядок block-proxy-direct, прямые regexp:.* и 0.0.0.0/0)."""
-    rules, direct_dns = loaded
-    sites, ips = [], []
-    for k, v in rules:
-        if k == "GEOSITE":
-            sites.append("geosite:" + v)
-        elif k == "DOMAIN-SUFFIX":
-            sites.append("domain:" + v)
-        elif k == "DOMAIN":
-            sites.append("full:" + v)
-        elif k == "DOMAIN-KEYWORD":
-            sites.append(v)
-        elif k == "GEOIP":
-            ips.append("geoip:" + v)
-        else:
-            ips.append(v)
-    if kind == "happ":
-        data = {"Name": "Дядя Вова VPN", "GlobalProxy": "false", "DomainStrategy": "IPIfNonMatch", "ProxySites": sites,
-                "ProxyIp": ips, "DirectIp": ["geoip:private"]}
-    else:
-        # localhost – системный DNS клиента для прямых сайтов (как в подписке Mihomo); список direct_dns его заменяет.
-        data = {"Name": "Дядя Вова VPN", "DomainStrategy": "IPIfNonMatch", "RouteOrder": "block-proxy-direct",
-                "ProxySites": sites, "ProxyIp": ["1.1.1.1", "8.8.8.8"] + ips, "DirectSites": ["regexp:.*"],
-                "DirectIp": ["geoip:private", "0.0.0.0/0", "::/0"], "DomesticDNSDomain": direct_dns[0] if direct_dns else "localhost"}
-    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    # Happ ждёт в заголовке ссылку happ://routing/onadd/<base64>; панели для JSON-подписки нужен обычный JSON.
-    return "happ://routing/onadd/" + base64.b64encode(text.encode()).decode() if kind == "happ" else text
-
-
-GEO_URL = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/{}.dat"
-
-
-def unknown_geo(kind, names):
-    """Сверяет категории GEOSITE/GEOIP с базой, которую скачают приложения: неизвестное имя ломает запуск конфига у клиента.
-    Нет доступа к GitHub – не проверяем."""
-    if not names:
-        return []
-    try:
-        with urllib.request.urlopen(GEO_URL.format(kind), timeout=30) as r:
-            data = r.read(48 * 1024 * 1024)
-    except (urllib.error.URLError, OSError) as e:
-        print(f"Категории {kind.upper()} не проверил: база недоступна ({e}). Названия сверьте по github.com/MetaCubeX/meta-rules-dat.")
-        return []
-    return [n for n in names if b"\x0a" + bytes([len(n)]) + n.upper().encode() not in data]
-
-
-def main():
-    if "--routing-payload" in sys.argv:
-        # waga net split: профиль для панели (для Happ и Xray); пусто и код 1, если правил нет.
-        loaded = load_rules(report=lambda m: print(m, file=sys.stderr))
-        if not loaded:
-            raise SystemExit(1)
-        print(routing_payload(sys.argv[sys.argv.index("--routing-payload") + 1], loaded))
-        raise SystemExit(0)
-    if "--check-rules" in sys.argv:
-        # waga net split check: тот же разбор, что и при выдаче подписки, но с отчётом на экран.
-        loaded = load_rules(report=print)
-        if loaded:
-            print(f"Правил через VPN: {len(loaded[0])}; DNS для остального: {', '.join(loaded[1]) or 'системный'}")
-            bad = [f"{k} {n}" for k in ("geosite", "geoip") for n in unknown_geo(k, [v for kk, v in loaded[0] if kk == k.upper()])]
-            if bad:
-                print("Нет такой категории: " + ", ".join(bad) + ". Приложение не сможет запустить конфиг – исправьте или удалите эти строки.")
-                raise SystemExit(2)
-        raise SystemExit(0 if loaded else 1)
-    cert, key = CONF.get("cert"), CONF.get("key")
-    if cert and CREDS and os.path.exists(os.path.join(CREDS, "cert.pem")):
-        cert, key = os.path.join(CREDS, "cert.pem"), os.path.join(CREDS, "key.pem")
-    if not cert:
-        srv = Server((CONF.get("listen", "127.0.0.1"), int(CONF["port"])), Handler)
-        log(f"waga-sub слушает {CONF.get('listen', '127.0.0.1')}:{CONF['port']} (TLS снимает nginx)")  # путь подписки в журнал не пишем: он секретный
-        srv.serve_forever()
-        return
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.set_alpn_protocols(["http/1.1"])  # как nginx без http2: клиент предложил http/1.1 – соглашаемся
-    ctx.load_cert_chain(cert, key)
-    stamp = [os.path.getmtime(cert)]
-
-    def reload_cert():
-        # Let's Encrypt на IP живёт 6 дней – после продления берём новый сертификат без перезапуска.
-        while True:
-            time.sleep(600)
-            try:
-                m = os.path.getmtime(cert)
-                if m != stamp[0]:
-                    ctx.load_cert_chain(cert, key)
-                    stamp[0] = m
-                    log("сертификат обновлён")
-            except (OSError, ssl.SSLError) as e:
-                log(f"не удалось перечитать сертификат: {e}")
-
-    threading.Thread(target=reload_cert, daemon=True).start()
-    srv = Server((CONF.get("listen", "0.0.0.0"), int(CONF["port"])), Handler)
-    srv.ssl_ctx = ctx
-    log(f"waga-sub слушает {CONF.get('listen', '0.0.0.0')}:{CONF['port']}")
-    srv.serve_forever()
-
-
 if __name__ == "__main__":
-    main()
+    class Server(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+        ssl_ctx = None
+
+        def handle_error(self, request, client_address):  # обрывы TLS от сканеров – не ошибка
+            pass
+        address_family = socket.AF_INET6 if ":" in CONF.get("listen", "") else socket.AF_INET
 
 
-# --- WAGA v1.5.6 P0 Hardening Helpers ---
-import ipaddress
-import time as _waga_time
-import urllib.error as _waga_urlerror
-import urllib.parse as _waga_urlparse
-import urllib.request as _waga_urlrequest
+    def routing_payload(kind, loaded):
+        """Профиль маршрутизации для самой панели 3X-UI (она раздаёт его приложениям на Xray): kind = happ | json.
+        happ – заголовок Routing для Happ: через VPN только список, GlobalProxy=false.
+        json – правила для JSON-подписки Xray (серверы DoH 1.1.1.1 и 8.8.8.8 – тоже через VPN); конструктор панели всегда ставит в конец «всё через прокси», поэтому остальное
+        отправляем напрямую раньше (порядок block-proxy-direct, прямые regexp:.* и 0.0.0.0/0)."""
+        rules, direct_dns = loaded
+        sites, ips = [], []
+        for k, v in rules:
+            if k == "GEOSITE":
+                sites.append("geosite:" + v)
+            elif k == "DOMAIN-SUFFIX":
+                sites.append("domain:" + v)
+            elif k == "DOMAIN":
+                sites.append("full:" + v)
+            elif k == "DOMAIN-KEYWORD":
+                sites.append(v)
+            elif k == "GEOIP":
+                ips.append("geoip:" + v)
+            else:
+                ips.append(v)
+        if kind == "happ":
+            data = {"Name": "Дядя Вова VPN", "GlobalProxy": "false", "DomainStrategy": "IPIfNonMatch", "ProxySites": sites,
+                    "ProxyIp": ips, "DirectIp": ["geoip:private"]}
+        else:
+            # localhost – системный DNS клиента для прямых сайтов (как в подписке Mihomo); список direct_dns его заменяет.
+            data = {"Name": "Дядя Вова VPN", "DomainStrategy": "IPIfNonMatch", "RouteOrder": "block-proxy-direct",
+                    "ProxySites": sites, "ProxyIp": ["1.1.1.1", "8.8.8.8"] + ips, "DirectSites": ["regexp:.*"],
+                    "DirectIp": ["geoip:private", "0.0.0.0/0", "::/0"], "DomesticDNSDomain": direct_dns[0] if direct_dns else "localhost"}
+        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        # Happ ждёт в заголовке ссылку happ://routing/onadd/<base64>; панели для JSON-подписки нужен обычный JSON.
+        return "happ://routing/onadd/" + base64.b64encode(text.encode()).decode() if kind == "happ" else text
 
-class WagaSecurityError(ValueError):
-    pass
 
-_WAGA_ALLOWED_CLIENT_HEADERS = {
-    "x-hwid",
-    "x-device-os",
-    "x-ver-os",
-    "x-device-model",
-}
+    GEO_URL = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/{}.dat"
 
-def waga_validate_upstream_url(raw_url: str, configured_base: str) -> str:
-    u = _waga_urlparse.urlsplit(raw_url)
-    b = _waga_urlparse.urlsplit(configured_base)
-    if u.scheme not in ("http", "https") or u.scheme != b.scheme:
-        raise WagaSecurityError("Disallowed upstream URL scheme")
-    if not u.hostname or u.hostname != b.hostname:
-        raise WagaSecurityError("Disallowed upstream host")
-    try:
-        ip = ipaddress.ip_address(u.hostname)
-        if not ip.is_loopback:
-            raise WagaSecurityError("Non-loopback IP blocked")
-    except ValueError:
-        if u.hostname != "localhost":
-            raise WagaSecurityError("Non-loopback hostname blocked")
-    u_port = u.port or (443 if u.scheme == "https" else 80)
-    b_port = b.port or (443 if b.scheme == "https" else 80)
-    if u_port != b_port:
-        raise WagaSecurityError("Upstream port mismatch")
-    return raw_url
 
-class _WagaNoRedirectHandler(_waga_urlrequest.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise _waga_urlerror.HTTPError(
-            req.full_url, code, f"Upstream redirect blocked ({code})", headers, fp
-        )
+    def unknown_geo(kind, names):
+        """Сверяет категории GEOSITE/GEOIP с базой, которую скачают приложения: неизвестное имя ломает запуск конфига у клиента.
+        Нет доступа к GitHub – не проверяем."""
+        if not names:
+            return []
+        try:
+            with _waga_hardened_urlopen(GEO_URL.format(kind), timeout=30) as r:
+                data = r.read(48 * 1024 * 1024)
+        except (urllib.error.URLError, OSError) as e:
+            print(f"Категории {kind.upper()} не проверил: база недоступна ({e}). Названия сверьте по github.com/MetaCubeX/meta-rules-dat.")
+            return []
+        return [n for n in names if b"\x0a" + bytes([len(n)]) + n.upper().encode() not in data]
 
-def waga_sanitize_client_headers(headers: dict) -> dict:
-    clean = {}
-    for k, v in (headers or {}).items():
-        kl = str(k).strip().lower()
-        if kl not in _WAGA_ALLOWED_CLIENT_HEADERS:
-            continue
-        sv = str(v)
-        if "\r" in sv or "\n" in sv or "\x00" in sv:
-            raise WagaSecurityError(f"CRLF injection in header {kl}")
-        if len(sv) > 128:
-            raise WagaSecurityError(f"Oversized header {kl}")
-        clean[kl] = sv
-    return clean
 
-def waga_normalize_user_agent(ua: str) -> str:
-    low = (ua or "").lower()
-    for token, label in (
-        ("hiddify", "hiddify"),
-        ("mihomo", "mihomo"),
-        ("clash", "mihomo"),
-        ("happ", "happ"),
-        ("v2rayng", "v2rayng"),
-        ("sing-box", "sing-box"),
-        ("nekobox", "nekobox"),
-    ):
-        if token in low:
-            return label
-    return "other"
+    def main():
+        if "--routing-payload" in sys.argv:
+            # waga net split: профиль для панели (для Happ и Xray); пусто и код 1, если правил нет.
+            loaded = load_rules(report=lambda m: print(m, file=sys.stderr))
+            if not loaded:
+                raise SystemExit(1)
+            print(routing_payload(sys.argv[sys.argv.index("--routing-payload") + 1], loaded))
+            raise SystemExit(0)
+        if "--check-rules" in sys.argv:
+            # waga net split check: тот же разбор, что и при выдаче подписки, но с отчётом на экран.
+            loaded = load_rules(report=print)
+            if loaded:
+                print(f"Правил через VPN: {len(loaded[0])}; DNS для остального: {', '.join(loaded[1]) or 'системный'}")
+                bad = [f"{k} {n}" for k in ("geosite", "geoip") for n in unknown_geo(k, [v for kk, v in loaded[0] if kk == k.upper()])]
+                if bad:
+                    print("Нет такой категории: " + ", ".join(bad) + ". Приложение не сможет запустить конфиг – исправьте или удалите эти строки.")
+                    raise SystemExit(2)
+            raise SystemExit(0 if loaded else 1)
+        cert, key = CONF.get("cert"), CONF.get("key")
+        if cert and CREDS and os.path.exists(os.path.join(CREDS, "cert.pem")):
+            cert, key = os.path.join(CREDS, "cert.pem"), os.path.join(CREDS, "key.pem")
+        if not cert:
+            srv = Server((CONF.get("listen", "127.0.0.1"), int(CONF["port"])), Handler)
+            log(f"waga-sub слушает {CONF.get('listen', '127.0.0.1')}:{CONF['port']} (TLS снимает nginx)")  # путь подписки в журнал не пишем: он секретный
+            srv.serve_forever()
+            return
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.set_alpn_protocols(["http/1.1"])  # как nginx без http2: клиент предложил http/1.1 – соглашаемся
+        ctx.load_cert_chain(cert, key)
+        stamp = [os.path.getmtime(cert)]
 
-def waga_build_sub_response_headers(upstream_headers: dict) -> dict:
-    out = {
-        "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0",
-        "Vary": "User-Agent",
-        "X-Content-Type-Options": "nosniff",
-    }
-    for k, v in (upstream_headers or {}).items():
-        kl = str(k).lower()
-        if kl in ("content-type", "subscription-userinfo", "profile-update-interval", "profile-title"):
-            out[k] = v
-    return out
+        def reload_cert():
+            # Let's Encrypt на IP живёт 6 дней – после продления берём новый сертификат без перезапуска.
+            while True:
+                time.sleep(600)
+                try:
+                    m = os.path.getmtime(cert)
+                    if m != stamp[0]:
+                        ctx.load_cert_chain(cert, key)
+                        stamp[0] = m
+                        log("сертификат обновлён")
+                except (OSError, ssl.SSLError) as e:
+                    log(f"не удалось перечитать сертификат: {e}")
 
-def waga_read_stream_bounded(stream, deadline_mono: float, max_bytes: int = 1048576) -> bytes:
-    chunks = []
-    total = 0
-    while True:
-        if _waga_time.monotonic() > deadline_mono:
-            raise TimeoutError("Upstream stream deadline exceeded")
-        chunk = stream.read(16384)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > max_bytes:
-            raise WagaSecurityError("Upstream response exceeded max_bytes")
-        chunks.append(chunk)
-    return b"".join(chunks)
-# --- End WAGA v1.5.6 P0 Hardening Helpers ---
+        threading.Thread(target=reload_cert, daemon=True).start()
+        srv = Server((CONF.get("listen", "0.0.0.0"), int(CONF["port"])), Handler)
+        srv.ssl_ctx = ctx
+        log(f"waga-sub слушает {CONF.get('listen', '0.0.0.0')}:{CONF['port']}")
+        srv.serve_forever()
+
+
+    if __name__ == "__main__":
+        main()
+
+

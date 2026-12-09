@@ -1,5 +1,5 @@
 # ==============================================================================
-# WAGA Module: Supply Chain Security (OpenSSH Ed25519 + Anti-Downgrade) v1.5.6
+# WAGA Module: Supply Chain Security (OpenSSH Ed25519 + Anti-Downgrade) v1.5.7
 # ==============================================================================
 
 # Pinned OpenSSH Ed25519 public key(s) for verifying SHA256SUMS.sig
@@ -119,9 +119,10 @@ waga_download_verified_release() {
   curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/SHA256SUMS" -o "${stage_dir}/SHA256SUMS" || return 1
   curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/SHA256SUMS.sig" -o "${stage_dir}/SHA256SUMS.sig" || return 1
 
-  local rel
+  local rel asset_name
   for rel in "${WAGA_MANDATORY_RELEASE_FILES[@]}"; do
-    curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/${rel}" -o "${stage_dir}/${rel}" || return 1
+    asset_name=$(basename "$rel")
+    curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/${asset_name}" -o "${stage_dir}/${rel}" || return 1
   done
 
   waga_verify_release_bundle "$stage_dir" "$current_ver" "$allow_downgrade"

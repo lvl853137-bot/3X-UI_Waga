@@ -1,5 +1,5 @@
 # ==============================================================================
-# WAGA Module: Hardened Telegram Alerts, Configurator & Secret-Safe Backup v1.5.6
+# WAGA Module: Hardened Telegram Alerts, Configurator & Secret-Safe Backup v1.5.7
 # ==============================================================================
 
 WAGA_TG_ENV="/etc/waga/tg.env"
