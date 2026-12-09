@@ -48,7 +48,7 @@ jobs:
             echo "ERROR: secrets.WAGA_SIGNING_KEY is required to publish a signed release." >&2
             exit 1
           fi
-          printf '%s\n' "$WAGA_SIGNING_KEY" > /tmp/waga_sign_ed25519
+          printf '%s\n' "$WAGA_SIGNING_KEY" | tr -d '\r' > /tmp/waga_sign_ed25519
           chmod 600 /tmp/waga_sign_ed25519
           ssh-keygen -Y sign -f /tmp/waga_sign_ed25519 -n "waga-release" SHA256SUMS
           rm -f /tmp/waga_sign_ed25519
