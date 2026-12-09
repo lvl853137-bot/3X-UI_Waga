@@ -13,14 +13,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install shellcheck and bats
+      - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck bats openssl
+          sudo apt-get install -y -qq shellcheck bats openssl python3-pytest python3-cryptography python3-yaml
 
       - name: Run ShellCheck
         run: |
-          shellcheck -S warning -e SC1090,SC2034,SC2211 scripts/*.sh
+          shellcheck -S warning -e SC1090,SC2034,SC2211 scripts/*.sh tools/*.sh
+
+      - name: Check Python syntax
+        run: |
+          python3 -m compileall -q scripts/ tools/ tests/
+
+      - name: Run Pytest security & crypto tests
+        run: |
+          pytest -q tests/
 
       - name: Run Bats unit tests
         run: |

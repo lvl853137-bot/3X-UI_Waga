@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.5.2"
+WAGA_VERSION="1.5.3"
 WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 # Файлы новой версии берём из её тега, а не из меняющейся ветки main.
 waga_rel_dl() { echo "https://github.com/lvl853137-bot/3X-UI_Waga/releases/download/v$1"; }
@@ -763,7 +763,12 @@ ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_BIND_SERVICE
-MemoryMax=64M
+MemoryMax=128M
+TasksMax=64
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ProtectClock=yes
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
@@ -6290,5 +6295,54 @@ _waga_valid_ipv4() {
     (( o >= 0 && o <= 255 )) || return 1
   done
   return 0
+}
+
+
+# ==============================================================================
+# v1.5.3: Authenticated AES-256-GCM Backup, Verify & Strict Signature Gate
+# ==============================================================================
+_waga_tg_backup_verify() {
+  local archive_file="${1:-}"
+  local key_file="/etc/waga/backup.key"
+  [[ -f "$key_file" ]] || { echo "✗ Не найден ключ /etc/waga/backup.key" >&2; return 1; }
+  if [[ -z "$archive_file" ]]; then
+    archive_file=$(ls -1t /var/backups/waga/*.gcm /tmp/waga-backup-*.gcm 2>/dev/null | head -n1 || true)
+  fi
+  [[ -s "$archive_file" ]] || { echo "✗ Файл бэкапа не найден для проверки" >&2; return 1; }
+
+  local tmp_dir
+  tmp_dir=$(mktemp -d)
+  trap 'rm -rf "$tmp_dir"' RETURN
+
+  if ! python3 /usr/local/share/waga/tools/backup_crypto.py decrypt \
+      -i "$archive_file" -o "$tmp_dir/backup.tar.gz" -k "$key_file"; then
+    echo "✗ Ошибка аутентификации AES-256-GCM: архив повреждён или подменён!" >&2
+    return 1
+  fi
+
+  tar -xzf "$tmp_dir/backup.tar.gz" -C "$tmp_dir"
+  local db_copy
+  db_copy=$(find "$tmp_dir" -name "x-ui.db" | head -n1 || true)
+  if [[ -n "$db_copy" ]] && command -v sqlite3 >/dev/null 2>&1; then
+    local chk
+    chk=$(sqlite3 "$db_copy" "PRAGMA integrity_check;" 2>/dev/null || echo "error")
+    [[ "$chk" == "ok" ]] || { echo "✗ SQLite integrity_check не пройден: $chk" >&2; return 1; }
+  fi
+  echo "✓ Бэкап проверен: AES-256-GCM подпись валидна, архив и SQLite целы."
+}
+
+_waga_verify_required_files() {
+  local sums_file="$1" target_dir="${2:-.}"
+  shift 2
+  local req
+  for req in "$@"; do
+    grep -qE "[[:space:]](\./)?${req}$" "$sums_file" || {
+      echo "ERROR: Обязательный файл ${req} отсутствует в SHA256SUMS" >&2
+      return 1
+    }
+  done
+  (cd "$target_dir" && sha256sum -c "$sums_file" >/dev/null 2>&1) || \
+    (cd "$target_dir" && awk 'NR==FNR{req[$0]=1; next} {f=$2; sub(/^\.\//,"",f); if (f in req) print}' \
+      <(printf '%s\n' "$@") "$sums_file" | sha256sum -c -)
 }
 

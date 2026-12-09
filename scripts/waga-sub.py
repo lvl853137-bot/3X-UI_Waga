@@ -1,3 +1,51 @@
+
+# === WAGA v1.5.3 SECURITY & RESOURCE HARDENING ===
+import os as _waga_os
+import threading as _waga_thr
+import urllib.error as _waga_uerr
+
+WAGA_MAX_SUB_BYTES = int(_waga_os.environ.get("WAGA_MAX_SUB_BYTES", str(4 * 1024 * 1024)))
+WAGA_MAX_AWG_BYTES = int(_waga_os.environ.get("WAGA_MAX_AWG_BYTES", str(8 * 1024 * 1024)))
+WAGA_MAX_CONCURRENT = int(_waga_os.environ.get("WAGA_MAX_CONCURRENT", "16"))
+_WAGA_REQ_SEM = _waga_thr.BoundedSemaphore(WAGA_MAX_CONCURRENT)
+
+class WagaUpstreamTooLargeError(ValueError):
+    pass
+
+class WagaUpstreamFetchError(RuntimeError):
+    pass
+
+def waga_read_limited(response, max_bytes=WAGA_MAX_SUB_BYTES):
+    """Читает ответ upstream чанками по 64 КБ с жёстким лимитом памяти."""
+    cl = response.headers.get("Content-Length") if hasattr(response, "headers") else None
+    if cl is not None:
+        try:
+            if int(cl) > max_bytes:
+                raise WagaUpstreamTooLargeError(f"Content-Length {cl} exceeds limit {max_bytes}")
+        except ValueError as exc:
+            if isinstance(exc, WagaUpstreamTooLargeError):
+                raise
+            raise WagaUpstreamFetchError("Invalid Content-Length header") from exc
+
+    chunks = []
+    total = 0
+    while True:
+        chunk = response.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise WagaUpstreamTooLargeError(f"Upstream stream exceeded limit {max_bytes}")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+def waga_sanitize_hwid(raw_hwid):
+    """Оставляет только безопасные символы HWID (защита от инъекций в заголовках)."""
+    if not raw_hwid:
+        return ""
+    cleaned = "".join(ch for ch in str(raw_hwid) if ch.isalnum() or ch in "-_.:")
+    return cleaned[:128]
+
 import urllib.parse
 
 WAGA_BROWSER_HTML = '<!doctype html>\n<html lang="ru">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>WAGA · Подписка VPN</title>\n<style>\n  :root { color-scheme: dark; }\n  body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#0b0f17; color:#e5e7eb; display:flex; justify-content:center; padding:24px 16px; }\n  .card { width:100%; max-width:520px; background:#111827; border:1px solid #1f2937; border-radius:16px; padding:24px; box-shadow:0 20px 40px rgba(0,0,0,.45); }\n  h1 { margin:0 0 6px; font-size:22px; display:flex; align-items:center; gap:8px; }\n  .sub { color:#9ca3af; font-size:14px; margin:0 0 20px; }\n  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:20px; }\n  .stat { background:#0f172a; border:1px solid #1e293b; border-radius:10px; padding:12px; }\n  .stat span { display:block; font-size:12px; color:#94a3b8; }\n  .stat b { font-size:16px; color:#f8fafc; margin-top:4px; display:block; }\n  .btns { display:flex; flex-direction:column; gap:10px; }\n  a.btn, button.btn { display:flex; align-items:center; justify-content:center; gap:8px; padding:12px 16px; border-radius:10px; text-decoration:none; font-weight:600; font-size:15px; border:none; cursor:pointer; }\n  .primary { background:#2563eb; color:#fff; }\n  .secondary { background:#1e293b; color:#e2e8f0; border:1px solid #334155 !important; }\n  .urlbox { margin-top:16px; background:#090d16; border:1px solid #1e293b; border-radius:8px; padding:10px; font-family:monospace; font-size:12px; word-break:break-all; color:#93c5fd; }\n  .note { margin-top:14px; font-size:12px; color:#64748b; text-align:center; }\n</style>\n</head>\n<body>\n<div class="card">\n  <h1>🚀 WAGA · Дядя Вова VPN</h1>\n  <p class="sub">Персональная подписка с умной маршрутизацией RoscomVPN</p>\n  <div class="grid">\n    <div class="stat"><span>Трафик</span><b>{traffic_text}</b></div>\n    <div class="stat"><span>Срок действия</span><b>{expire_text}</b></div>\n  </div>\n  <div class="btns">\n    <a class="btn primary" href="happ://add/{sub_url_enc}">📲 Импортировать в Happ</a>\n    <a class="btn secondary" href="incy://add/{sub_url_enc}">📱 Импортировать в Incy</a>\n    <a class="btn secondary" href="v2rayng://install-sub?url={sub_url_enc}&name=WAGA">🤖 Импортировать в v2rayNG</a>\n    <button class="btn secondary" onclick="navigator.clipboard.writeText(\'{sub_url}\');this.textContent=\'✅ Ссылка скопирована\'">📋 Скопировать ссылку подписки</button>\n  </div>\n  <div class="urlbox">{sub_url}</div>\n  <div class="note">Если вы открыли эту страницу в браузере, нажмите кнопку нужного приложения выше.</div>\n</div>\n</body>\n</html>'
@@ -151,7 +199,7 @@ def upstream(sub_id, ua, host, accept, prefix=None, extra_hdrs=None):
     req = urllib.request.Request(CONF["upstream"].rstrip("/") + (prefix or PATH) + sub_id, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
-            return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
+            return r.status, {k.lower(): v for k, v in r.getheaders()}, waga_read_limited(r)
     except urllib.error.HTTPError as e:
         return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
     except (urllib.error.URLError, http.client.HTTPException, OSError, socket.timeout) as e:
