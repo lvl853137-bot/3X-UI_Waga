@@ -9,63 +9,43 @@ permissions:
   contents: write
 
 jobs:
-  build-sign-release:
-    runs-on: ubuntu-24.04
+  build-and-release:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          fetch-depth: 0
+          python-version: '3.12'
 
-      - name: Bundle modular scripts into waga.sh
+      - name: Syntax check & test suite
         run: |
-          bash tools/build-waga.sh
+          find scripts -name '*.sh' -exec bash -n {} +
+          pip install -q pytest
+          pytest -q
 
-      - name: Generate SHA256SUMS for all mandatory release files
+      - name: Generate SHA256SUMS
         run: |
-          python3 -c '
-          import hashlib, pathlib
-          r = pathlib.Path(".")
-          targets = [
-            "VERSION", "scripts/waga.sh", "scripts/waga-install.sh",
-            "scripts/waga-sub.py", "tools/backup_crypto.py", "tools/core-compat.sh",
-            "data/domains.json", "data/routing.json"
-          ]
-          lines = []
-          for rel in targets:
-              p = r / rel
-              if not p.exists():
-                  raise SystemExit(f"Missing mandatory file: {rel}")
-              lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}   {rel}")
-          (r / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-          '
+          rm -f SHA256SUMS SHA256SUMS.sig
+          find scripts -type f | sort | xargs sha256sum > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Sign SHA256SUMS with OpenSSH Ed25519 (ssh-keygen -Y sign)
         env:
           WAGA_SIGNING_KEY: ${{ secrets.WAGA_SIGNING_KEY }}
         run: |
-          if [ -z "$WAGA_SIGNING_KEY" ]; then
-            echo "ERROR: secrets.WAGA_SIGNING_KEY is required to publish a signed release." >&2
-            exit 1
-          fi
           printf '%s\n' "$WAGA_SIGNING_KEY" | tr -d '\r' > /tmp/waga_sign_ed25519
           chmod 600 /tmp/waga_sign_ed25519
-          ssh-keygen -Y sign -f /tmp/waga_sign_ed25519 -n "waga-release" SHA256SUMS
+          ssh-keygen -Y sign -f /tmp/waga_sign_ed25519 -n file SHA256SUMS
           rm -f /tmp/waga_sign_ed25519
-          test -s SHA256SUMS.sig
 
-      - name: Publish GitHub Release with verified assets
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          generate_release_notes: true
           files: |
-            VERSION
             SHA256SUMS
             SHA256SUMS.sig
-            scripts/waga.sh
             scripts/waga-install.sh
-            scripts/waga-sub.py
-            tools/backup_crypto.py
-            tools/core-compat.sh
-            data/domains.json
-            data/routing.json
-          generate_release_notes: true

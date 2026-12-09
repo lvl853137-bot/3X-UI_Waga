@@ -1,5 +1,5 @@
 # ==============================================================================
-# WAGA Module: Supply Chain Security (OpenSSH Ed25519 + Anti-Downgrade) v1.5.7
+# WAGA Module: Supply Chain Security (OpenSSH Ed25519 + Anti-Downgrade) v1.6.0
 # ==============================================================================
 
 # Pinned OpenSSH Ed25519 public key(s) for verifying SHA256SUMS.sig
@@ -127,3 +127,6 @@ waga_download_verified_release() {
 
   waga_verify_release_bundle "$stage_dir" "$current_ver" "$allow_downgrade"
 }
+
+# Поддержка нескольких публичных ключей Ed25519 для бесшовной плановой ротации
+WAGA_PINNED_SIGNERS_LIST="${WAGA_PINNED_SIGNERS:-$WAGA_PINNED_SIGNERS_DEFAULT}"
