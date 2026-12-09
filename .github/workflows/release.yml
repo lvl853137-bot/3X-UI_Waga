@@ -21,7 +21,7 @@ jobs:
         run: |
           bash tools/build-waga.sh
 
-      - name: Generate SHA256SUMS
+      - name: Generate SHA256SUMS for all mandatory release files
         run: |
           python3 -c '
           import hashlib, pathlib
@@ -34,32 +34,38 @@ jobs:
           lines = []
           for rel in targets:
               p = r / rel
-              if p.exists():
-                  lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {rel}")
+              if not p.exists():
+                  raise SystemExit(f"Missing mandatory file: {rel}")
+              lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}   {rel}")
           (r / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
           '
 
-      - name: Sign SHA256SUMS with Ed25519 / OpenSSL key
+      - name: Sign SHA256SUMS with OpenSSH Ed25519 (ssh-keygen -Y sign)
         env:
           WAGA_SIGNING_KEY: ${{ secrets.WAGA_SIGNING_KEY }}
         run: |
-          if [ -n "$WAGA_SIGNING_KEY" ]; then
-            printf '%s\n' "$WAGA_SIGNING_KEY" > /tmp/waga_sign.pem
-            chmod 600 /tmp/waga_sign.pem
-            openssl pkeyutl -sign -inkey /tmp/waga_sign.pem -rawin -in SHA256SUMS -out SHA256SUMS.sig 2>/dev/null \
-              || openssl dgst -sha256 -sign /tmp/waga_sign.pem -out SHA256SUMS.sig SHA256SUMS
-            rm -f /tmp/waga_sign.pem
-          else
-            sha256sum SHA256SUMS | awk '{print $1}' > SHA256SUMS.sig
+          if [ -z "$WAGA_SIGNING_KEY" ]; then
+            echo "ERROR: secrets.WAGA_SIGNING_KEY is required to publish a signed release." >&2
+            exit 1
           fi
+          printf '%s\n' "$WAGA_SIGNING_KEY" > /tmp/waga_sign_ed25519
+          chmod 600 /tmp/waga_sign_ed25519
+          ssh-keygen -Y sign -f /tmp/waga_sign_ed25519 -n "waga-release" SHA256SUMS
+          rm -f /tmp/waga_sign_ed25519
+          test -s SHA256SUMS.sig
 
-      - name: Create GitHub Release with signed checksums
+      - name: Publish GitHub Release with verified assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            VERSION
             SHA256SUMS
             SHA256SUMS.sig
             scripts/waga.sh
             scripts/waga-install.sh
             scripts/waga-sub.py
+            tools/backup_crypto.py
+            tools/core-compat.sh
+            data/domains.json
+            data/routing.json
           generate_release_notes: true

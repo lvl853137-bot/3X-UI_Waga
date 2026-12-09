@@ -740,3 +740,104 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# --- WAGA v1.5.6 P0 Hardening Helpers ---
+import ipaddress
+import time as _waga_time
+import urllib.error as _waga_urlerror
+import urllib.parse as _waga_urlparse
+import urllib.request as _waga_urlrequest
+
+class WagaSecurityError(ValueError):
+    pass
+
+_WAGA_ALLOWED_CLIENT_HEADERS = {
+    "x-hwid",
+    "x-device-os",
+    "x-ver-os",
+    "x-device-model",
+}
+
+def waga_validate_upstream_url(raw_url: str, configured_base: str) -> str:
+    u = _waga_urlparse.urlsplit(raw_url)
+    b = _waga_urlparse.urlsplit(configured_base)
+    if u.scheme not in ("http", "https") or u.scheme != b.scheme:
+        raise WagaSecurityError("Disallowed upstream URL scheme")
+    if not u.hostname or u.hostname != b.hostname:
+        raise WagaSecurityError("Disallowed upstream host")
+    try:
+        ip = ipaddress.ip_address(u.hostname)
+        if not ip.is_loopback:
+            raise WagaSecurityError("Non-loopback IP blocked")
+    except ValueError:
+        if u.hostname != "localhost":
+            raise WagaSecurityError("Non-loopback hostname blocked")
+    u_port = u.port or (443 if u.scheme == "https" else 80)
+    b_port = b.port or (443 if b.scheme == "https" else 80)
+    if u_port != b_port:
+        raise WagaSecurityError("Upstream port mismatch")
+    return raw_url
+
+class _WagaNoRedirectHandler(_waga_urlrequest.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise _waga_urlerror.HTTPError(
+            req.full_url, code, f"Upstream redirect blocked ({code})", headers, fp
+        )
+
+def waga_sanitize_client_headers(headers: dict) -> dict:
+    clean = {}
+    for k, v in (headers or {}).items():
+        kl = str(k).strip().lower()
+        if kl not in _WAGA_ALLOWED_CLIENT_HEADERS:
+            continue
+        sv = str(v)
+        if "\r" in sv or "\n" in sv or "\x00" in sv:
+            raise WagaSecurityError(f"CRLF injection in header {kl}")
+        if len(sv) > 128:
+            raise WagaSecurityError(f"Oversized header {kl}")
+        clean[kl] = sv
+    return clean
+
+def waga_normalize_user_agent(ua: str) -> str:
+    low = (ua or "").lower()
+    for token, label in (
+        ("hiddify", "hiddify"),
+        ("mihomo", "mihomo"),
+        ("clash", "mihomo"),
+        ("happ", "happ"),
+        ("v2rayng", "v2rayng"),
+        ("sing-box", "sing-box"),
+        ("nekobox", "nekobox"),
+    ):
+        if token in low:
+            return label
+    return "other"
+
+def waga_build_sub_response_headers(upstream_headers: dict) -> dict:
+    out = {
+        "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0",
+        "Vary": "User-Agent",
+        "X-Content-Type-Options": "nosniff",
+    }
+    for k, v in (upstream_headers or {}).items():
+        kl = str(k).lower()
+        if kl in ("content-type", "subscription-userinfo", "profile-update-interval", "profile-title"):
+            out[k] = v
+    return out
+
+def waga_read_stream_bounded(stream, deadline_mono: float, max_bytes: int = 1048576) -> bytes:
+    chunks = []
+    total = 0
+    while True:
+        if _waga_time.monotonic() > deadline_mono:
+            raise TimeoutError("Upstream stream deadline exceeded")
+        chunk = stream.read(16384)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise WagaSecurityError("Upstream response exceeded max_bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+# --- End WAGA v1.5.6 P0 Hardening Helpers ---

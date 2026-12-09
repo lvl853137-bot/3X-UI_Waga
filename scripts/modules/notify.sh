@@ -1,0 +1,159 @@
+# ==============================================================================
+# WAGA Module: Hardened Telegram Alerts, Configurator & Secret-Safe Backup v1.5.6
+# ==============================================================================
+
+WAGA_TG_ENV="/etc/waga/tg.env"
+WAGA_BACKUP_KEY_FILE="/etc/waga/backup.key"
+WAGA_BACKUP_CONF="/etc/waga/backup.conf"
+
+_waga_read_secret() {
+  local cred_name="$1"
+  local fallback_file="$2"
+  local var_name="${3:-}"
+
+  if [[ -n "${CREDENTIALS_DIRECTORY:-}" && -r "${CREDENTIALS_DIRECTORY}/${cred_name}" ]]; then
+    tr -d '\r\n' <"${CREDENTIALS_DIRECTORY}/${cred_name}"
+    return 0
+  fi
+
+  if [[ -f "$fallback_file" ]]; then
+    if [[ -n "$var_name" ]]; then
+      python3 -c '
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+key = sys.argv[2]
+for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+    m = re.match(r"^\s*" + re.escape(key) + r"\s*=\s*[\"\x27]?(.*?)[\"\x27]?\s*$", line)
+    if m:
+        print(m.group(1), end="")
+        break
+' "$fallback_file" "$var_name" 2>/dev/null || true
+    else
+      tr -d '\r\n' <"$fallback_file"
+    fi
+  fi
+}
+
+waga_tg_send() {
+  local text="$1"
+  local token chat_id
+  token=$(_waga_read_secret "tg_bot_token" "$WAGA_TG_ENV" "TG_BOT_TOKEN")
+  chat_id=$(_waga_read_secret "tg_chat_id" "$WAGA_TG_ENV" "TG_CHAT_ID")
+  [[ -n "$token" && -n "$chat_id" ]] || return 0
+
+  local host_tag resp
+  host_tag=$(hostname -s 2>/dev/null || echo "waga-node")
+
+  resp=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" | \
+    timeout 20 curl -fsS -m 15 --config - \
+      --data-urlencode "chat_id=${chat_id}" \
+      --data-urlencode "text=[WAGA · ${host_tag}] ${text}" 2>/dev/null || true)
+
+  printf '%s' "$resp" | grep -q '"ok"[[:space:]]*:[[:space:]]*true'
+}
+
+waga_tg_send_document_safe() {
+  local doc_path="$1"
+  local caption="${2:-WAGA Encrypted Backup}"
+  [[ -f "$doc_path" ]] || return 1
+
+  local token chat_id
+  token=$(_waga_read_secret "tg_bot_token" "$WAGA_TG_ENV" "TG_BOT_TOKEN")
+  chat_id=$(_waga_read_secret "tg_chat_id" "$WAGA_TG_ENV" "TG_CHAT_ID")
+  [[ -n "$token" && -n "$chat_id" ]] || {
+    echo "ERROR: TG_BOT_TOKEN или TG_CHAT_ID не настроены." >&2
+    return 1
+  }
+
+  local resp
+  resp=$(printf 'url = "https://api.telegram.org/bot%s/sendDocument"\n' "$token" | \
+    timeout 60 curl -fsS --connect-timeout 10 --max-time 50 --config - \
+      -F "chat_id=${chat_id}" \
+      -F "caption=${caption}" \
+      -F "document=@${doc_path}" 2>/dev/null || true)
+
+  if ! printf '%s' "$resp" | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
+    echo "ERROR: Telegram API не подтвердил доставку документа (ok != true)." >&2
+    return 1
+  fi
+  return 0
+}
+
+waga_sec_tg_backup_safe() {
+  local src_tar="$1"
+  local out_enc="$2"
+  [[ -f "$src_tar" ]] || return 1
+
+  local pass
+  pass=$(_waga_read_secret "backup_pass" "$WAGA_BACKUP_KEY_FILE" "BACKUP_PASS")
+  if [[ -z "$pass" ]]; then
+    echo "ERROR: Не задан ключ шифрования бекапа (/etc/waga/backup.key или LoadCredential=backup_pass)." >&2
+    return 1
+  fi
+
+  umask 077
+  if ! timeout 60 openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt \
+    -in "$src_tar" -out "$out_enc" -pass fd:3 3<<<"$pass" 2>/dev/null; then
+    rm -f "$out_enc"
+    echo "ERROR: Ошибка шифрования резервной копии." >&2
+    return 1
+  fi
+  chown root:root "$out_enc" 2>/dev/null || true
+  chmod 600 "$out_enc"
+
+  local host_tag ts
+  host_tag=$(hostname -s 2>/dev/null || echo "waga-node")
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  waga_tg_send_document_safe "$out_enc" "🔐 WAGA Backup · ${host_tag} · ${ts}"
+}
+
+waga_tg_setup_menu() {
+  echo "========================================================="
+  echo "  Настройка Telegram-уведомлений и ключа бекапа WAGA"
+  echo "========================================================="
+  local cur_token cur_chat cur_pass
+  cur_token=$(_waga_read_secret "tg_bot_token" "$WAGA_TG_ENV" "TG_BOT_TOKEN")
+  cur_chat=$(_waga_read_secret "tg_chat_id" "$WAGA_TG_ENV" "TG_CHAT_ID")
+  cur_pass=$(_waga_read_secret "backup_pass" "$WAGA_BACKUP_KEY_FILE" "BACKUP_PASS")
+
+  echo "Текущий Chat ID: ${cur_chat:-не задан}"
+  read -r -p "Введите Bot Token (Enter — оставить текущий): " inp_token
+  read -r -p "Введите Chat ID (Enter — оставить текущий): " inp_chat
+  read -r -s -p "Пароль шифрования TG-бекапов (Enter — оставить/сгенерировать): " inp_pass
+  echo ""
+
+  local final_token="${inp_token:-$cur_token}"
+  local final_chat="${inp_chat:-$cur_chat}"
+  local final_pass="${inp_pass:-$cur_pass}"
+  if [[ -z "$final_pass" ]]; then
+    final_pass=$(openssl rand -base64 32 | tr -d '\r\n')
+    echo "✓ Сгенерирован новый 256-битный ключ шифрования в $WAGA_BACKUP_KEY_FILE"
+  fi
+
+  if [[ -z "$final_token" || -z "$final_chat" ]]; then
+    echo "! Токен или Chat ID не заданы. Изменения не сохранены."
+    return 1
+  fi
+
+  mkdir -p /etc/waga
+  chmod 700 /etc/waga
+  umask 077
+
+  printf 'TG_BOT_TOKEN="%s"\nTG_CHAT_ID="%s"\n' "$final_token" "$final_chat" >"$WAGA_TG_ENV"
+  chown root:root "$WAGA_TG_ENV" && chmod 600 "$WAGA_TG_ENV"
+
+  printf 'BACKUP_PASS="%s"\n' "$final_pass" >"$WAGA_BACKUP_KEY_FILE"
+  chown root:root "$WAGA_BACKUP_KEY_FILE" && chmod 600 "$WAGA_BACKUP_KEY_FILE"
+
+  if [[ ! -f "$WAGA_BACKUP_CONF" ]]; then
+    printf 'BACKUP_RETENTION_DAYS=14\nBACKUP_VERIFY_ON_CREATE=1\n' >"$WAGA_BACKUP_CONF"
+    chown root:root "$WAGA_BACKUP_CONF" && chmod 640 "$WAGA_BACKUP_CONF"
+  fi
+
+  echo "✓ Секреты сохранены отдельно (600 root:root): $WAGA_TG_ENV и $WAGA_BACKUP_KEY_FILE."
+  if waga_tg_send "✅ testing WAGA v${WAGA_VERSION:-1.5.6} (JSON ok:true)!"; then
+    echo "✓ Тестовое сообщение подтверждено Telegram API."
+  else
+    echo "! Не удалось подтвердить доставку в Telegram. Проверьте токен и Chat ID."
+  fi
+}

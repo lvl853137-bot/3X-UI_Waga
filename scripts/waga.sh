@@ -13,7 +13,7 @@ waga_ref_raw() { echo "${WAGA_REF:-main}"; }
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.5.5"
+WAGA_VERSION="1.5.6"
 WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 # Файлы новой версии берём из её тега, а не из меняющейся ветки main.
 waga_rel_dl() { echo "https://github.com/lvl853137-bot/3X-UI_Waga/releases/download/v$1"; }
@@ -5675,7 +5675,7 @@ esac
 
 
 # ==============================================================================
-# v1.5.0: Cascade Failover Watchdog, Telegram Encrypted Backup, XHTTP Presets
+# v1.5.6: Cascade Failover Watchdog, Telegram Encrypted Backup, XHTTP Presets
 # ==============================================================================
 
 sec_cascade_watch() { # on <primary_host:port> <backup_host:port> [фильтр|--all] | off | status
@@ -5896,7 +5896,7 @@ PY
 
 
 # ==============================================================================
-# v1.5.1: Adaptive TUI Dashboard, Single-Key Input, Status Line & Completion
+# v1.5.6: Adaptive TUI Dashboard, Single-Key Input, Status Line & Completion
 # ==============================================================================
 
 _waga_is_tty() { [[ -t 1 ]]; }
@@ -6212,7 +6212,7 @@ BANNER
 
 
 # ==============================================================================
-# v1.5.2: Signed Installer Verification & Multi-Key Rotation (WAGA_SIGNERS)
+# v1.5.6: Signed Installer Verification & Multi-Key Rotation (WAGA_SIGNERS)
 # ==============================================================================
 # Первый ключ — основной релизный, второй — резервный (офлайн).
 WAGA_DEFAULT_SIGNERS=(
@@ -6269,7 +6269,7 @@ _waga_verify_release_archive() {
 
 
 # ==============================================================================
-# v1.5.2: Pure Validators & CLI Helpers (covered by bats)
+# v1.5.6: Pure Validators & CLI Helpers (covered by bats)
 # ==============================================================================
 _waga_ver_newer() {
   local a="${1#v}" b="${2#v}"
@@ -6302,7 +6302,7 @@ _waga_valid_ipv4() {
 
 
 # ==============================================================================
-# v1.5.3: Authenticated AES-256-GCM Backup, Verify & Strict Signature Gate
+# v1.5.6: Authenticated AES-256-GCM Backup, Verify & Strict Signature Gate
 # ==============================================================================
 _waga_tg_backup_verify() {
   local archive_file="${1:-}"
@@ -6352,7 +6352,7 @@ _waga_verify_required_files() {
 # >>> WAGA_BUNDLED_MODULES_START >>>
 # --- Bundled module: doctor.sh ---
 # ==============================================================================
-# WAGA Module: Unified Diagnostics (`waga doctor`) & Subscription QR (v1.5.4)
+# WAGA Module: Unified Diagnostics (`waga doctor`) & Subscription QR (v1.5.6)
 # ==============================================================================
 
 _waga_check_secrets_perms() {
@@ -6449,7 +6449,7 @@ waga_show_sub_qr() {
 
 # --- Bundled module: notify.sh ---
 # ==============================================================================
-# WAGA Module: Telegram Alerts & Interactive Bot Configurator (v1.5.5)
+# WAGA Module: Telegram Alerts & Interactive Bot Configurator (v1.5.6)
 # ==============================================================================
 
 WAGA_TG_ENV="/etc/waga/tg.env"
@@ -6500,7 +6500,7 @@ waga_tg_setup_menu() {
 
 # --- Bundled module: safe_fix.sh ---
 # ==============================================================================
-# WAGA Module: Safe Auto-Repair (`waga fix`) incl. REALITY SNI Hot-Swap (v1.5.5)
+# WAGA Module: Safe Auto-Repair (`waga fix`) incl. REALITY SNI Hot-Swap (v1.5.6)
 # ==============================================================================
 
 _waga_probe_tls13_h2() {
@@ -6678,7 +6678,7 @@ waga_fix_safe() {
 
 # --- Bundled module: safe_update.sh ---
 # ==============================================================================
-# WAGA Module: Checkpoint & Auto-Rollback on Update Failure (v1.5.5)
+# WAGA Module: Checkpoint & Auto-Rollback on Update Failure (v1.5.6)
 # ==============================================================================
 
 waga_create_update_checkpoint() {
@@ -6725,7 +6725,7 @@ waga_verify_or_rollback() {
 
 # --- Bundled module: sentinel.sh ---
 # ==============================================================================
-# WAGA Module: 3-Level Sentinel Health Engine & Anti-Loop Recovery (v1.5.4)
+# WAGA Module: 3-Level Sentinel Health Engine & Anti-Loop Recovery (v1.5.6)
 # ==============================================================================
 
 WAGA_SENTINEL_STATE_DIR="/var/lib/waga/sentinel"
@@ -6842,7 +6842,7 @@ waga_sentinel_run() {
 
 # --- Bundled module: user_wizard.sh ---
 # ==============================================================================
-# WAGA Module: 1-Screen Client Creation Wizard (`waga user add`) + QR (v1.5.5)
+# WAGA Module: 1-Screen Client Creation Wizard (`waga user add`) + QR (v1.5.6)
 # ==============================================================================
 
 waga_user_add_wizard() {
