@@ -3,7 +3,7 @@
 <!-- Обложка проекта -->
 <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/banner.webp" alt="WAGA · Дядя Вова VPN Banner" width="900" style="border-radius: 12px;" />
 
-# 🚀 WAGA · Дядя Вова VPN `v1.5.3`
+# 🚀 WAGA · Дядя Вова VPN `v1.5.4`
 
 [![Core](https://img.shields.io/badge/Xray-v26.11.9-00B4D8?style=for-the-badge&logo=go&logoColor=white)](https://github.com/XTLS/Xray-core)
 [![Panel](https://img.shields.io/badge/3X--UI-v3.12.0-7B2CBF?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/MHSanaei/3x-ui)
@@ -28,7 +28,7 @@
 
 ```text
  ┌────────────────────────────────────────────────────────────────────────────┐
- │ WAGA · Дядя Вова VPN v1.5.3                                                │
+ │ WAGA · Дядя Вова VPN v1.5.4                                                │
  └────────────────────────────────────────────────────────────────────────────┘
  x-ui ● работает   Xray v26.11.9   онлайн 14   сертификат 62 дн.
  CPU 8%   RAM 41%   диск 41%   uptime 23 д.
@@ -41,7 +41,7 @@
    4  Защита                 Fail2ban, BBR, 2FA, каскад, бэкап TG
 
   ОБСЛУЖИВАНИЕ
-   5  Обновить waga          ↑ 1.5.3 доступна
+   5  Обновить waga          ↑ 1.5.4 доступна
    6  Обновить 3X-UI         проверенная версия с сохранением
    7  Автообновление         выкл
    8  Резервная копия        архив базы, ключей и настроек
@@ -78,7 +78,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/mai
 
 ---
 
-## ✨ Что нового в `v1.5.3`
+## ✨ Что нового в `v1.5.4`
 
 - **🖥 Новый консольный интерфейс `waga`:**
   - Адаптивная ширина рамок (`60–100` колонок по `tput cols`) без разъезжающихся границ и запасной режим `WAGA_ASCII=1` (`+--+`) для простых терминалов.
@@ -196,7 +196,7 @@ waga sec cascade add mk 8443 138.124.252.98 443 both
 
 Команда создаёт службы `waga-cascade-<имя>-tcp.service` и `waga-cascade-<имя>-udp.service` (с `UDP4-LISTEN`) и открывает порты в `ufw`.
 
-### 2. Автопривязка инбаундов и автопереключение (`v1.5.3`)
+### 2. Автопривязка инбаундов и автопереключение (`v1.5.4`)
 
 ```bash
 # Предпросмотр изменений без записи в базу

@@ -6346,3 +6346,212 @@ _waga_verify_required_files() {
       <(printf '%s\n' "$@") "$sums_file" | sha256sum -c -)
 }
 
+# >>> WAGA_BUNDLED_MODULES_START >>>
+# --- Bundled module: doctor.sh ---
+# ==============================================================================
+# WAGA Module: Unified Diagnostics (`waga doctor`) & Subscription QR (v1.5.4)
+# ==============================================================================
+
+_waga_check_secrets_perms() {
+  local bad=()
+  local f mode owner
+  for f in /etc/waga/ddns.env /etc/waga/install-result.env /etc/waga/backup.key /etc/waga/tg.env /root/waga.txt; do
+    [[ -e "$f" ]] || continue
+    mode=$(stat -c '%a' "$f" 2>/dev/null || echo "000")
+    owner=$(stat -c '%U:%G' "$f" 2>/dev/null || echo "unknown")
+    if [[ "$mode" != "600" || "$owner" != "root:root" ]]; then
+      bad+=("${f}(${mode},${owner})")
+    fi
+  done
+  if (( ${#bad[@]} == 0 )); then
+    echo "ok"
+    return 0
+  fi
+  echo "${bad[*]}"
+  return 1
+}
+
+_waga_check_sqlite_db() {
+  local db="/etc/x-ui/x-ui.db"
+  [[ -f "$db" ]] || { echo "missing"; return 0; }
+  command -v sqlite3 >/dev/null 2>&1 || { echo "no_sqlite3"; return 0; }
+  local res
+  res=$(sqlite3 "$db" "PRAGMA integrity_check;" 2>/dev/null || echo "corrupt")
+  echo "$res"
+  [[ "$res" == "ok" ]]
+}
+
+_waga_check_mtu_dns() {
+  local iface mtu dns_servers
+  iface=$(ip route show default 2>/dev/null | awk '{print $5; exit}')
+  mtu=$(cat "/sys/class/net/${iface}/mtu" 2>/dev/null || echo "1500")
+  dns_servers=$(grep -E '^nameserver[[:space:]]+' /etc/resolv.conf 2>/dev/null | awk '{print $2}' | paste -sd ',' -)
+  echo "iface=${iface:-none} mtu=${mtu} dns=${dns_servers:-none}"
+}
+
+waga_doctor() {
+  local json_mode=0
+  [[ "${1:-}" == "--json" ]] && json_mode=1
+
+  local perms_res db_res net_res sentinel_res cert_days="n/a"
+  perms_res=$(_waga_check_secrets_perms || true)
+  db_res=$(_waga_check_sqlite_db || true)
+  net_res=$(_waga_check_mtu_dns)
+  sentinel_res=$(waga_sentinel_run --json 2>/dev/null || echo '{"ok":false}')
+
+  local cert_file
+  cert_file=$(find /etc/letsencrypt/live /root/cert -name "fullchain.pem" 2>/dev/null | head -n1 || true)
+  if [[ -n "$cert_file" ]] && command -v openssl >/dev/null 2>&1; then
+    local end_ts now_ts
+    end_ts=$(date -d "$(openssl x509 -enddate -noout -in "$cert_file" 2>/dev/null | cut -d= -f2)" +%s 2>/dev/null || echo 0)
+    now_ts=$(date +%s)
+    (( end_ts > now_ts )) && cert_days=$(( (end_ts - now_ts) / 86400 ))
+  fi
+
+  if (( json_mode == 1 )); then
+    printf '{"version":"%s","secrets_perms":"%s","sqlite_integrity":"%s","cert_days":"%s","network":"%s","sentinel":%s}\n' \
+      "${WAGA_VERSION:-1.5.4}" "$perms_res" "$db_res" "$cert_days" "$net_res" "$sentinel_res"
+    return 0
+  fi
+
+  echo "============================================================"
+  echo "  WAGA DOCTOR · Диагностика узла (v${WAGA_VERSION:-1.5.4})"
+  echo "============================================================"
+  echo "  1. Права на секреты (600 root:root): ${perms_res}"
+  echo "  2. Целостность базы x-ui.db:        ${db_res}"
+  echo "  3. Срок TLS-сертификата (дней):     ${cert_days}"
+  echo "  4. Сетевой стек (MTU / DNS):        ${net_res}"
+  echo "  5. Sentinel (службы и порты):       ${sentinel_res}"
+  echo "============================================================"
+  if [[ "$perms_res" != "ok" ]]; then
+    echo "  Подсказка: исправить права можно командой:"
+    echo "  chmod 600 /etc/waga/*.env /etc/waga/*.key /root/waga.txt 2>/dev/null"
+  fi
+}
+
+waga_show_sub_qr() {
+  local url="${1:-}"
+  [[ -n "$url" ]] || { echo "Укажите URL подписки: waga qr <url>" >&2; return 1; }
+  echo "Ссылка подписки: $url"
+  if command -v qrencode >/dev/null 2>&1; then
+    qrencode -t ANSIUTF8 -m 2 "$url"
+  else
+    echo "(Установите qrencode для отображения QR в терминале: apt-get install -y qrencode)"
+  fi
+}
+
+# --- Bundled module: sentinel.sh ---
+# ==============================================================================
+# WAGA Module: 3-Level Sentinel Health Engine & Anti-Loop Recovery (v1.5.4)
+# ==============================================================================
+
+WAGA_SENTINEL_STATE_DIR="/var/lib/waga/sentinel"
+WAGA_SUB_NODES_CONF="/etc/waga/sub-nodes.conf"
+
+_waga_sentinel_check_port() {
+  local port="$1" proto="${2:-tcp}"
+  if [[ "$proto" == "udp" ]]; then
+    ss -H -uln 2>/dev/null | awk '{print $4}' | grep -qE "(:|\])${port}$"
+  else
+    ss -H -tln 2>/dev/null | awk '{print $4}' | grep -qE "(:|\])${port}$"
+  fi
+}
+
+_waga_sentinel_probe_local() {
+  local port="$1"
+  timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}" 2>/dev/null
+}
+
+_waga_sentinel_can_restart() {
+  local unit="$1"
+  mkdir -p "$WAGA_SENTINEL_STATE_DIR"
+  local stamp_file="${WAGA_SENTINEL_STATE_DIR}/${unit}.restarts"
+  local now
+  now=$(date +%s)
+  touch "$stamp_file"
+  awk -v cutoff="$((now - 600))" '$1 >= cutoff' "$stamp_file" >"${stamp_file}.tmp" && mv "${stamp_file}.tmp" "$stamp_file"
+  local count
+  count=$(wc -l <"$stamp_file" | tr -d ' ')
+  if (( count >= 3 )); then
+    return 1
+  fi
+  echo "$now" >>"$stamp_file"
+  return 0
+}
+
+_waga_sentinel_update_sub_nodes() {
+  mkdir -p "$WAGA_SENTINEL_STATE_DIR"
+  local dead_file="${WAGA_SENTINEL_STATE_DIR}/dead_nodes.list"
+  : >"$dead_file"
+  [[ -f "$WAGA_SUB_NODES_CONF" ]] || return 0
+  while IFS='|' read -r host port label; do
+    [[ -z "$host" || "$host" == \#* ]] && continue
+    port="${port:-443}"
+    if ! timeout 4 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null; then
+      echo "$host" >>"$dead_file"
+    fi
+  done <"$WAGA_SUB_NODES_CONF"
+}
+
+waga_sentinel_run() {
+  local mode="${1:-check}"
+  local lock_file="/run/lock/waga-sentinel.lock"
+  mkdir -p /run/lock "$WAGA_SENTINEL_STATE_DIR"
+  exec 9>"$lock_file"
+  flock -n 9 || { echo "Sentinel уже выполняется"; return 0; }
+
+  local issues=()
+  local xui_proc=0 xray_proc=0 nginx_proc=0 sub_proc=0
+  systemctl is-active --quiet x-ui 2>/dev/null && xui_proc=1
+  pgrep -x xray >/dev/null 2>&1 && xray_proc=1
+  systemctl is-active --quiet nginx 2>/dev/null && nginx_proc=1
+  systemctl is-active --quiet waga-sub 2>/dev/null && sub_proc=1
+
+  (( xui_proc == 1 )) || issues+=("x-ui_down")
+  (( xray_proc == 1 )) || issues+=("xray_down")
+  (( nginx_proc == 1 )) || issues+=("nginx_down")
+
+  if (( xray_proc == 1 )); then
+    local listen_ports
+    listen_ports=$(ss -H -tlnp 2>/dev/null | grep -i xray | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
+    if [[ -z "$listen_ports" ]]; then
+      issues+=("xray_no_ports")
+    else
+      local p
+      for p in $listen_ports; do
+        if ! _waga_sentinel_probe_local "$p"; then
+          issues+=("xray_port_${p}_unresponsive")
+        fi
+      done
+    fi
+  fi
+
+  _waga_sentinel_update_sub_nodes
+
+  if [[ "$mode" == "--json" ]]; then
+    printf '{"ok":%s,"xui":%d,"xray":%d,"nginx":%d,"waga_sub":%d,"issues":"%s"}\n' \
+      "$([[ ${#issues[@]} -eq 0 ]] && echo true || echo false)" \
+      "$xui_proc" "$xray_proc" "$nginx_proc" "$sub_proc" "${issues[*]:-none}"
+    return 0
+  fi
+
+  if (( ${#issues[@]} == 0 )); then
+    echo "✓ Sentinel: все службы и порты Xray/Nginx/waga-sub работают штатно."
+    return 0
+  fi
+
+  echo "! Sentinel обнаружил проблемы: ${issues[*]}"
+  if [[ "$mode" == "heal" ]]; then
+    if _waga_sentinel_can_restart "x-ui"; then
+      systemctl restart x-ui 2>/dev/null || true
+      sleep 2
+      systemctl restart nginx 2>/dev/null || true
+      echo "↻ Выполнен контролируемый перезапуск x-ui/nginx."
+    else
+      echo "✗ Превышен лимит перезапусков (3 за 10 мин) — авторестарт заблокирован!" >&2
+      return 1
+    fi
+  fi
+}
+
+# <<< WAGA_BUNDLED_MODULES_END <<<
