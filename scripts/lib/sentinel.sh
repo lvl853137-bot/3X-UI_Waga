@@ -55,12 +55,17 @@ waga_sentinel_run() {
   local lock_file="/run/lock/waga-sentinel.lock"
   mkdir -p /run/lock "$WAGA_SENTINEL_STATE_DIR"
   exec 9>"$lock_file"
-  flock -n 9 || { echo "Sentinel уже выполняется"; return 0; }
+  if ! flock -n 9; then
+    exec 9>&-
+    echo "Sentinel уже выполняется"
+    return 0
+  fi
+  trap 'exec 9>&- 2>/dev/null || true' RETURN
 
   local issues=()
   local xui_proc=0 xray_proc=0 nginx_proc=0 sub_proc=0
   systemctl is-active --quiet x-ui 2>/dev/null && xui_proc=1
-  pgrep -x xray >/dev/null 2>&1 && xray_proc=1
+  pgrep -f '[x]ray' >/dev/null 2>&1 && xray_proc=1
   systemctl is-active --quiet nginx 2>/dev/null && nginx_proc=1
   systemctl is-active --quiet waga-sub 2>/dev/null && sub_proc=1
 

@@ -5,7 +5,7 @@
 _waga_check_secrets_perms() {
   local bad=()
   local f mode owner
-  for f in /etc/waga/ddns.env /etc/waga/install-result.env /etc/waga/backup.key /etc/waga/tg.env /root/waga.txt; do
+  for f in /etc/waga/ddns.env /etc/x-ui/install-result.env /etc/waga/backup.key /etc/waga/tg.env /root/waga.txt; do
     [[ -e "$f" ]] || continue
     mode=$(stat -c '%a' "$f" 2>/dev/null || echo "000")
     owner=$(stat -c '%U:%G' "$f" 2>/dev/null || echo "unknown")

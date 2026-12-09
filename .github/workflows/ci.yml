@@ -20,7 +20,7 @@ jobs:
 
       - name: Run ShellCheck
         run: |
-          shellcheck -S warning -e SC1090,SC2034,SC2211 scripts/*.sh tools/*.sh
+          find scripts tools -maxdepth 2 -name '*.sh' 2>/dev/null | xargs -r shellcheck -S warning -e SC1090,SC2034,SC2211
 
       - name: Check Python syntax
         run: |
@@ -36,6 +36,9 @@ jobs:
 
       - name: Smoke test TUI render (60, 80, 100 cols + ASCII/NO_COLOR)
         run: |
-          NO_COLOR=1 WAGA_ASCII=1 WAGA_BANNER=0 COLUMNS=60 bash -c 'source scripts/waga.sh --source-only 2>/dev/null || true; _waga_render_main_menu 0 >/dev/null'
-          NO_COLOR=1 WAGA_BANNER=0 COLUMNS=80 bash -c 'source scripts/waga.sh --source-only 2>/dev/null || true; _waga_render_main_menu 0 >/dev/null'
-          NO_COLOR=1 WAGA_BANNER=0 COLUMNS=100 bash -c 'source scripts/waga.sh --source-only 2>/dev/null || true; _waga_render_main_menu 0 >/dev/null'
+          for cols in 60 80 100; do
+            NO_COLOR=1 WAGA_ASCII=1 WAGA_BANNER=0 COLUMNS="$cols" bash -ec '
+              source scripts/waga.sh --source-only
+              _waga_render_main_menu 0 >/dev/null
+            '
+          done

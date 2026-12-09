@@ -1,5 +1,5 @@
-waga_ref_raw() { echo "${WAGA_REF:-main}"; }
 #!/usr/bin/env bash
+waga_ref_raw() { echo "${WAGA_REF:-main}"; }
 # waga – управление сервером WAGA · Дядя Вова VPN: пользователи, обновление, резервная копия.
 # https://github.com/lvl853137-bot/3X-UI_Waga
 #
@@ -1397,7 +1397,7 @@ net_sub_legacy() { # on|off|status
 # WAGA: алиас старого пути /sub/<subId> на waga-sub (${SUB_PATH})
 location ~ ^/sub/(.+)$ {
     include /etc/nginx/waga-limit.d/*.conf;
-    proxy_pass http://127.0.0.1:10460${SUB_PATH}\$1;
+    proxy_pass http://127.0.0.1:$(jq -r ".port // 10460" /etc/waga-sub/config.json 2>/dev/null || echo 10460)${SUB_PATH}\$1;
     proxy_set_header Host \$host;
 }
 EOF
@@ -1841,7 +1841,7 @@ fix_action() { # код
     perms)
       say "Возвращаю права 600 на файлы с паролями и ключами"
       local f
-      for f in /etc/x-ui/install-result.env /etc/waga/waga.env /etc/waga-sub/config.json /root/waga.txt /root/cert/*/privkey.pem; do
+      for f in /etc/x-ui/install-result.env /etc/waga/waga.env /etc/waga/ddns.env /etc/waga-sub/config.json /root/waga.txt /root/cert/*/privkey.pem; do
         if [[ -f $f ]]; then chmod 600 "$f"; fi
       done ;;
     cert)
@@ -1917,7 +1917,7 @@ cmd_fix() {
   CHECK_QUIET=yes; run_checks; CHECK_QUIET=no
   if ((${#CHECK_FIX[@]} == 0)); then
     if ((CHECK_BAD == 0)); then echo "${G}Чинить нечего: всё в порядке.${N}"; return 0; fi
-    echo; echo "${Y}Auto-fix is not available for these items; see details above.${N}"; return 1; fi
+    echo; echo "${Y}Auto-fix is not available for these items; see details above.${N}"; return 1
   # Автоматически эти проблемы не исправить, они описаны выше. Подробности: waga → Проверка сервера → Быстрая проверка${N}"; return 1
   fi
   if [[ $dry == yes ]]; then
@@ -5803,7 +5803,7 @@ import re, shlex, sys
 ALLOWED = {
     "TG_BOT_TOKEN": r"[0-9]+:[A-Za-z0-9_-]{30,}",
     "TG_CHAT_ID": r"-?[0-9]+",
-    "BACKUP_PASS": r"[^\s"'`$\]{8,128}",
+    "BACKUP_PASS": r'''[^\s"'`$\]{8,128}''',
 }
 for line in open(sys.argv[1], encoding="utf-8"):
     line = line.strip()
@@ -6185,7 +6185,7 @@ BANNER
   _waga_hr
 
   local auto_st="выкл"
-  systemctl is-active --quiet waga-auto-update.timer 2>/dev/null && auto_st="${c_green}вкл${c_reset}"
+  systemctl is-active --quiet waga-update.timer 2>/dev/null && auto_st="${c_green}вкл${c_reset}"
 
   printf '\n  %bУПРАВЛЕНИЕ%b\n' "$c_bold" "$c_reset"
   printf '  %2s  %-22s %b%s%b\n' "1" "Пользователи" "$c_dim" "добавить, ссылки, лимиты, импорт БД" "$c_reset"
@@ -6357,7 +6357,7 @@ _waga_verify_required_files() {
 _waga_check_secrets_perms() {
   local bad=()
   local f mode owner
-  for f in /etc/waga/ddns.env /etc/waga/install-result.env /etc/waga/backup.key /etc/waga/tg.env /root/waga.txt; do
+  for f in /etc/waga/ddns.env /etc/x-ui/install-result.env /etc/waga/backup.key /etc/waga/tg.env /root/waga.txt; do
     [[ -e "$f" ]] || continue
     mode=$(stat -c '%a' "$f" 2>/dev/null || echo "000")
     owner=$(stat -c '%U:%G' "$f" 2>/dev/null || echo "unknown")
@@ -6503,10 +6503,11 @@ waga_tg_setup_menu() {
 # ==============================================================================
 
 _waga_probe_tls13_h2() {
-  local host="$1"
+  local host="$1" out
   [[ -n "$host" ]] || return 1
-  timeout 5 openssl s_client -connect "${host}:443" -servername "$host" -tls1_3 -alpn h2 </dev/null 2>/tmp/waga_sni_probe.err \
-    | grep -qE "Protocol[[:space:]]*:[[:space:]]*TLSv1\.3"
+  out=$(timeout 5 openssl s_client -connect "${host}:443" -servername "$host" -tls1_3 -alpn h2 </dev/null 2>/dev/null || true)
+  grep -qE "Protocol[[:space:]]*:[[:space:]]*TLSv1\.3" <<<"$out" && \
+  grep -qE "ALPN protocol:[[:space:]]*h2" <<<"$out"
 }
 
 _waga_pick_working_sni() {
@@ -6552,7 +6553,7 @@ for iid, remark, raw in cur.fetchall():
         continue
     rs = st.get("realitySettings") or {}
     names = rs.get("serverNames") or []
-    dest = str(rs.get("dest") or "")
+    dest = str(rs.get("target") or rs.get("dest") or "")
     for n in names:
         n = str(n).strip()
         if n and n not in seen:
@@ -6601,7 +6602,7 @@ for iid, raw in cur.fetchall():
     if old_sni in names:
         rs["serverNames"] = [new_sni if x == old_sni else x for x in names]
         changed = True
-    dest = str(rs.get("dest") or "")
+    dest = str(rs.get("target") or rs.get("dest") or "")
     if dest.startswith(old_sni + ":") or dest == old_sni:
         port = dest.split(":", 1)[1] if ":" in dest else "443"
         rs["dest"] = f"{new_sni}:{port}"
@@ -6616,7 +6617,7 @@ PY
 
     # Синхронизируем актуальный SNI в конфигурациях waga-sub / env если присутствует
     if [[ -d /etc/waga ]]; then
-      grep -rlF "$sni" /etc/waga 2>/dev/null | xargs -r sed -i "s/${sni}/${new_sni}/g" || true
+      esc_sni=$(printf "%s" "$sni" | sed "s/[.[\*^$()+?{|]/\\&/g"); grep -rlF "$sni" /etc/waga 2>/dev/null | xargs -r sed -i "s/${esc_sni}/${new_sni}/g" || true
     fi
 
     systemctl restart x-ui 2>/dev/null || true
@@ -6690,6 +6691,8 @@ waga_create_update_checkpoint() {
   [[ -f /etc/x-ui/x-ui.db ]] && items+=("/etc/x-ui/x-ui.db")
   [[ -d /etc/waga ]] && items+=("/etc/waga")
   [[ -f /usr/local/bin/waga-sub.py ]] && items+=("/usr/local/bin/waga-sub.py")
+  [[ -d /usr/local/lib/waga-sub ]] && items+=("/usr/local/lib/waga-sub")
+  [[ -d /etc/waga-sub ]] && items+=("/etc/waga-sub")
   if (( ${#items[@]} > 0 )); then
     tar -czf "$archive" "${items[@]}" 2>/dev/null || true
     chmod 600 "$archive" 2>/dev/null || true
@@ -6780,12 +6783,17 @@ waga_sentinel_run() {
   local lock_file="/run/lock/waga-sentinel.lock"
   mkdir -p /run/lock "$WAGA_SENTINEL_STATE_DIR"
   exec 9>"$lock_file"
-  flock -n 9 || { echo "Sentinel уже выполняется"; return 0; }
+  if ! flock -n 9; then
+    exec 9>&-
+    echo "Sentinel уже выполняется"
+    return 0
+  fi
+  trap 'exec 9>&- 2>/dev/null || true' RETURN
 
   local issues=()
   local xui_proc=0 xray_proc=0 nginx_proc=0 sub_proc=0
   systemctl is-active --quiet x-ui 2>/dev/null && xui_proc=1
-  pgrep -x xray >/dev/null 2>&1 && xray_proc=1
+  pgrep -f '[x]ray' >/dev/null 2>&1 && xray_proc=1
   systemctl is-active --quiet nginx 2>/dev/null && nginx_proc=1
   systemctl is-active --quiet waga-sub 2>/dev/null && sub_proc=1
 
@@ -6881,11 +6889,12 @@ sub_id = secrets.token_urlsafe(12)
 
 conn = sqlite3.connect(db_path)
 cur = conn.cursor()
-cur.execute("SELECT id, remark, protocol, settings FROM inbounds WHERE enable = 1")
+cur.execute("SELECT id, remark, protocol, settings, stream_settings FROM inbounds WHERE enable = 1")
 added = 0
-for iid, remark, proto, raw_settings in cur.fetchall():
+for iid, remark, proto, raw_settings, raw_stream in cur.fetchall():
     try:
         st = json.loads(raw_settings or "{}")
+        stream = json.loads(raw_stream or "{}")
     except Exception:
         continue
     clients = st.get("clients")
@@ -6903,7 +6912,9 @@ for iid, remark, proto, raw_settings in cur.fetchall():
         "subId": sub_id,
         "reset": 0
     }
-    if proto == "vless":
+    net = stream.get("network", "tcp")
+    sec = stream.get("security", "none")
+    if proto == "vless" and net in ("tcp", "raw") and sec in ("reality", "tls"):
         entry["flow"] = "xtls-rprx-vision"
     clients.append(entry)
     st["clients"] = clients
@@ -6923,10 +6934,10 @@ PY
   systemctl restart waga-sub 2>/dev/null || true
 
   local sub_base=""
-  if [[ -f /etc/waga/install-result.env ]]; then
-    # shellcheck disable=SC1090
-    source /etc/waga/install-result.env 2>/dev/null || true
-    sub_base="${WAGA_SUB_BASE_URL:-}"
+  if [[ -f /etc/waga/waga.env ]]; then
+    # shellcheck disable=SC1091
+    source /etc/waga/waga.env 2>/dev/null || true
+    sub_base="${SUB_BASE:-}"
   fi
 
   echo "✓ Клиент '${email}' добавлен в ${count} активных инбаундов (лимит: ${gb_limit} ГБ, срок: ${days_limit} дн.)."

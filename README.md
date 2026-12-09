@@ -1,9 +1,9 @@
 ﻿<div align="center">
 
 <!-- Обложка проекта -->
-<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.5.7" width="920" style="border-radius: 14px;" />
+<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.6.0" width="920" style="border-radius: 14px;" />
 
-<h1>🚀 WAGA · Дядя Вова VPN <code>v1.5.7</code></h1>
+<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.0</code></h1>
 
 <p>
   <strong>Автоматизированный центр развёртывания, защиты и управления личным прокси-сервером</strong><br/>
@@ -21,7 +21,7 @@
 <p>
   <a href="#-установка-одной-командой">⚡ Установка</a> &nbsp;·&nbsp;
   <a href="#-ключевые-возможности-и-архитектура">🛡 Архитектура</a> &nbsp;·&nbsp;
-  <a href="#-что-нового-в-v157">✨ Релиз v1.5.7</a> &nbsp;·&nbsp;
+  <a href="#-что-нового-в-v157">✨ Релиз v1.6.0</a> &nbsp;·&nbsp;
   <a href="#-консольный-центр-управления-waga">🖥 Интерфейс CLI</a> &nbsp;·&nbsp;
   <a href="#-протоколы-по-умолчанию">🔌 Протоколы</a> &nbsp;·&nbsp;
   <a href="#-маршрутизация-happ-и-incy-по-умолчанию">🗺 Маршрутизация</a> &nbsp;·&nbsp;
@@ -99,7 +99,7 @@ bash <(curl -fsSL [https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/ma
 
 ---
 
-## ✨ Что нового в `v1.5.7`
+## ✨ Что нового в `v1.6.0`
 
 - **🔐 Безопасность цепочки поставок (`Supply Chain Security`):**
   - Верификация `SHA256SUMS.sig` публичным ключом **Ed25519** (`ssh-keygen -Y verify`) при установке и каждом `waga update`.
@@ -124,7 +124,7 @@ bash <(curl -fsSL [https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/ma
 ## 🖥 Консольный центр управления `waga`
 
 <div align="center">
-  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="Консольное меню WAGA VPN v1.5.7 — Центр управления сервером" width="760" style="border-radius: 10px;" />
+  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="Консольное меню WAGA VPN v1.6.0 — Центр управления сервером" width="760" style="border-radius: 10px;" />
 </div>
 
 <br/>
@@ -247,7 +247,7 @@ waga sec cascade add mk 8443 138.124.252.98 443 both
 
 Команда автоматически создаёт systemd-службы `waga-cascade-<имя>-tcp.service` и `waga-cascade-<имя>-udp.service` и открывает нужные порты в `ufw`.
 
-### 2. Автопривязка инбаундов и автопереключение при сбое (`v1.5.7`)
+### 2. Автопривязка инбаундов и автопереключение при сбое (`v1.6.0`)
 
 ```bash
 # Предпросмотр изменений в базе 3X-UI без применения

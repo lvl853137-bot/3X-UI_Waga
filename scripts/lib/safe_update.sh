@@ -12,6 +12,8 @@ waga_create_update_checkpoint() {
   [[ -f /etc/x-ui/x-ui.db ]] && items+=("/etc/x-ui/x-ui.db")
   [[ -d /etc/waga ]] && items+=("/etc/waga")
   [[ -f /usr/local/bin/waga-sub.py ]] && items+=("/usr/local/bin/waga-sub.py")
+  [[ -d /usr/local/lib/waga-sub ]] && items+=("/usr/local/lib/waga-sub")
+  [[ -d /etc/waga-sub ]] && items+=("/etc/waga-sub")
   if (( ${#items[@]} > 0 )); then
     tar -czf "$archive" "${items[@]}" 2>/dev/null || true
     chmod 600 "$archive" 2>/dev/null || true

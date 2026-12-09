@@ -3,10 +3,11 @@
 # ==============================================================================
 
 _waga_probe_tls13_h2() {
-  local host="$1"
+  local host="$1" out
   [[ -n "$host" ]] || return 1
-  timeout 5 openssl s_client -connect "${host}:443" -servername "$host" -tls1_3 -alpn h2 </dev/null 2>/tmp/waga_sni_probe.err \
-    | grep -qE "Protocol[[:space:]]*:[[:space:]]*TLSv1\.3"
+  out=$(timeout 5 openssl s_client -connect "${host}:443" -servername "$host" -tls1_3 -alpn h2 </dev/null 2>/dev/null || true)
+  grep -qE "Protocol[[:space:]]*:[[:space:]]*TLSv1\.3" <<<"$out" && \
+  grep -qE "ALPN protocol:[[:space:]]*h2" <<<"$out"
 }
 
 _waga_pick_working_sni() {
@@ -52,7 +53,7 @@ for iid, remark, raw in cur.fetchall():
         continue
     rs = st.get("realitySettings") or {}
     names = rs.get("serverNames") or []
-    dest = str(rs.get("dest") or "")
+    dest = str(rs.get("target") or rs.get("dest") or "")
     for n in names:
         n = str(n).strip()
         if n and n not in seen:
@@ -101,7 +102,7 @@ for iid, raw in cur.fetchall():
     if old_sni in names:
         rs["serverNames"] = [new_sni if x == old_sni else x for x in names]
         changed = True
-    dest = str(rs.get("dest") or "")
+    dest = str(rs.get("target") or rs.get("dest") or "")
     if dest.startswith(old_sni + ":") or dest == old_sni:
         port = dest.split(":", 1)[1] if ":" in dest else "443"
         rs["dest"] = f"{new_sni}:{port}"
@@ -116,7 +117,7 @@ PY
 
     # Синхронизируем актуальный SNI в конфигурациях waga-sub / env если присутствует
     if [[ -d /etc/waga ]]; then
-      grep -rlF "$sni" /etc/waga 2>/dev/null | xargs -r sed -i "s/${sni}/${new_sni}/g" || true
+      esc_sni=$(printf "%s" "$sni" | sed "s/[.[\*^$()+?{|]/\\&/g"); grep -rlF "$sni" /etc/waga 2>/dev/null | xargs -r sed -i "s/${esc_sni}/${new_sni}/g" || true
     fi
 
     systemctl restart x-ui 2>/dev/null || true

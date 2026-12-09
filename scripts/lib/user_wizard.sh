@@ -39,11 +39,12 @@ sub_id = secrets.token_urlsafe(12)
 
 conn = sqlite3.connect(db_path)
 cur = conn.cursor()
-cur.execute("SELECT id, remark, protocol, settings FROM inbounds WHERE enable = 1")
+cur.execute("SELECT id, remark, protocol, settings, stream_settings FROM inbounds WHERE enable = 1")
 added = 0
-for iid, remark, proto, raw_settings in cur.fetchall():
+for iid, remark, proto, raw_settings, raw_stream in cur.fetchall():
     try:
         st = json.loads(raw_settings or "{}")
+        stream = json.loads(raw_stream or "{}")
     except Exception:
         continue
     clients = st.get("clients")
@@ -61,7 +62,9 @@ for iid, remark, proto, raw_settings in cur.fetchall():
         "subId": sub_id,
         "reset": 0
     }
-    if proto == "vless":
+    net = stream.get("network", "tcp")
+    sec = stream.get("security", "none")
+    if proto == "vless" and net in ("tcp", "raw") and sec in ("reality", "tls"):
         entry["flow"] = "xtls-rprx-vision"
     clients.append(entry)
     st["clients"] = clients
@@ -81,10 +84,10 @@ PY
   systemctl restart waga-sub 2>/dev/null || true
 
   local sub_base=""
-  if [[ -f /etc/waga/install-result.env ]]; then
-    # shellcheck disable=SC1090
-    source /etc/waga/install-result.env 2>/dev/null || true
-    sub_base="${WAGA_SUB_BASE_URL:-}"
+  if [[ -f /etc/waga/waga.env ]]; then
+    # shellcheck disable=SC1091
+    source /etc/waga/waga.env 2>/dev/null || true
+    sub_base="${SUB_BASE:-}"
   fi
 
   echo "✓ Клиент '${email}' добавлен в ${count} активных инбаундов (лимит: ${gb_limit} ГБ, срок: ${days_limit} дн.)."

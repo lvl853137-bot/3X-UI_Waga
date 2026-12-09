@@ -23,13 +23,13 @@ jobs:
       - name: Syntax check & test suite
         run: |
           find scripts -name '*.sh' -exec bash -n {} +
-          pip install -q pytest
-          pytest -q
+          pip install -q pytest cryptography pyyaml
+          PYTHONDONTWRITEBYTECODE=1 pytest -q
 
       - name: Generate SHA256SUMS
         run: |
           rm -f SHA256SUMS SHA256SUMS.sig
-          find scripts -type f | sort | xargs sha256sum > SHA256SUMS
+          find scripts -type f ! -path '*/__pycache__/*' ! -name '*.pyc' | sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
 
       - name: Sign SHA256SUMS with OpenSSH Ed25519 (ssh-keygen -Y sign)
