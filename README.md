@@ -1,9 +1,9 @@
 <div align="center">
 
 <!-- Обложка проекта -->
-<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.6.2" width="920" style="border-radius: 14px;" />
+<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.6.3" width="920" style="border-radius: 14px;" />
 
-<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.2</code></h1>
+<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.3</code></h1>
 
 <p>
   <strong>Автоматизированный центр развёртывания, защиты и управления личным прокси-сервером</strong><br/>
@@ -21,7 +21,7 @@
 <p>
   <a href="#-установка-одной-командой">⚡ Установка</a> &nbsp;·&nbsp;
   <a href="#-ключевые-возможности-и-архитектура">🛡 Архитектура</a> &nbsp;·&nbsp;
-  <a href="#-что-нового-в-v162">✨ Релиз v1.6.2</a> &nbsp;·&nbsp;
+  <a href="#-что-нового-в-v163">✨ Релиз v1.6.3</a> &nbsp;·&nbsp;
   <a href="#-консольный-центр-управления-waga">🖥 Интерфейс CLI</a> &nbsp;·&nbsp;
   <a href="#-протоколы-по-умолчанию">🔌 Протоколы</a> &nbsp;·&nbsp;
   <a href="#-маршрутизация-happ-и-incy-по-умолчанию">🗺 Маршрутизация</a> &nbsp;·&nbsp;
@@ -100,7 +100,7 @@ bash <(curl -fsSL https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/do
 
 ---
 
-## ✨ Что нового в `v1.6.2`
+## ✨ Что нового в `v1.6.3`
 
 - **🛡 4-уровневый движок Sentinel (`L1–L4`) и поюнитный анти-луп:**
   - **L1 (процессы):** контроль `x-ui`, `Xray`, `Nginx` и `waga-sub`.
@@ -120,7 +120,7 @@ bash <(curl -fsSL https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/do
 ## 🖥 Консольный центр управления `waga`
 
 <div align="center">
-  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="Консольное меню WAGA VPN v1.6.2 — Центр управления сервером" width="760" style="border-radius: 10px;" />
+  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="Консольное меню WAGA VPN v1.6.3 — Центр управления сервером" width="760" style="border-radius: 10px;" />
 </div>
 
 <br/>
@@ -157,7 +157,7 @@ bash <(curl -fsSL https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/do
 <a id="-маршрутизация-happ-и-incy-по-умолчанию"></a>
 ## 🗺 Маршрутизация Happ и Incy по умолчанию
 
-Сервис подписки **`waga-sub`** (с дисковым кэшированием правил `GeoIP` / `GeoSite` и защитой от медленных потоков в `v1.6.2`) автоматически определяет клиент по `User-Agent` / параметру запроса, формирует профиль под нужное ядро и передаёт в HTTP-заголовках `Routing` и `Routing-Enable: 1` готовую таблицу маршрутизации **RoscomVPN** для **Happ** и **Incy**:
+Сервис подписки **`waga-sub`** (с дисковым кэшированием правил `GeoIP` / `GeoSite` и защитой от медленных потоков в `v1.6.3`) автоматически определяет клиент по `User-Agent` / параметру запроса, формирует профиль под нужное ядро и передаёт в HTTP-заголовках `Routing` и `Routing-Enable: 1` готовую таблицу маршрутизации **RoscomVPN** для **Happ** и **Incy**:
 
 | Клиент | Формат подписки (`data/routing.json`) | Поддержка транспортов и особенности профиля |
 | :--- | :--- | :--- |
@@ -254,7 +254,7 @@ waga sec cascade add mk 8443 138.124.252.98 443 both
 
 Команда автоматически создаёт systemd-службы `waga-cascade-<имя>-tcp.service` и `waga-cascade-<имя>-udp.service` и открывает нужные порты в `ufw`.
 
-### 2. Автопривязка инбаундов и автопереключение при сбое (`v1.6.2`)
+### 2. Автопривязка инбаундов и автопереключение при сбое (`v1.6.3`)
 
 ```bash
 # Предпросмотр изменений в базе 3X-UI без применения

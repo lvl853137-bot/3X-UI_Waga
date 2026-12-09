@@ -97,7 +97,7 @@ def _waga_fetch_geo_asset(
     tmp_path = f"{cache_path}.tmp.{os.getpid()}"
     total = 0
     try:
-        with opener.open(req, timeout=timeout) as resp:
+        with _waga_open_with_semaphore(opener.open, req, timeout=timeout) as resp:
             raw_cl = resp.headers.get("Content-Length")
             if raw_cl and int(raw_cl.strip()) > max_bytes:
                 raise WagaSecurityError(f"Geo asset {kind} exceeds {max_bytes} bytes")
@@ -216,28 +216,6 @@ def waga_read_stream_bounded(stream, deadline_mono: float, max_bytes: int = 1048
         chunks.append(chunk)
     return b"".join(chunks)
 
-class _WagaHardenedResponse:
-    def __init__(self, raw_resp, deadline_mono: float, max_bytes: int = 1048576):
-        self._raw = raw_resp
-        self._deadline = deadline_mono
-        self._max_bytes = max_bytes
-        self.status = getattr(raw_resp, "status", 200)
-        raw_hdrs = dict(raw_resp.headers.items()) if getattr(raw_resp, "headers", None) else {}
-        self.headers = waga_build_sub_response_headers(raw_hdrs)
-
-    def read(self, amt: int = -1) -> bytes:
-        data = waga_read_stream_bounded(self._raw, self._deadline, self._max_bytes)
-        return data if amt < 0 else data[:amt]
-
-    def getheaders(self):
-        return list(self.headers.items())
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        self._raw.close()
-        return False
 
 def _waga_get_configured_base(fallback_url: str) -> str:
     g = globals()
@@ -387,6 +365,241 @@ import urllib.error
 import urllib.request
 
 import yaml
+
+# >>> WAGA_SUB_RUNTIME_V163_START >>>
+from pathlib import Path as _WagaPath
+import threading as _waga_threading
+
+_WAGA_SUB_SEMAPHORE = _waga_threading.BoundedSemaphore(
+    max(1, int(os.environ.get("WAGA_SUB_MAX_CONCURRENCY", "4")))
+)
+_WAGA_DEAD_NODES_FILE = os.environ.get(
+    "WAGA_DEAD_NODES_FILE", "/var/lib/waga/sentinel/dead_nodes.list"
+)
+_WAGA_NO_CACHE_VALUE = "private, no-store, no-cache, must-revalidate, max-age=0"
+
+
+class _WagaHardenedResponse:
+    """Потоковый буферизированный reader с сохранением совместимости (resp, deadline, max_bytes=...)."""
+
+    def __init__(
+        self,
+        resp,
+        deadline: float | None = None,
+        max_bytes: int = 16 * 1024 * 1024,
+        on_close=None,
+    ):
+        self._resp = resp
+        self._deadline = float(deadline) if deadline is not None else (time.monotonic() + 30.0)
+        self._max_bytes = int(max_bytes) if max_bytes is not None else 16 * 1024 * 1024
+        self._on_close = on_close
+        self._bytes_read = 0
+        self._buf = bytearray()
+        self._eof = False
+        self._closed = False
+
+        raw_hdrs = getattr(resp, "headers", None)
+        if raw_hdrs is not None and hasattr(raw_hdrs, "__setitem__"):
+            try:
+                if "Cache-Control" in raw_hdrs:
+                    del raw_hdrs["Cache-Control"]
+                raw_hdrs["Cache-Control"] = _WAGA_NO_CACHE_VALUE
+                self.headers = raw_hdrs
+            except Exception:
+                hdr_copy = dict(raw_hdrs.items()) if hasattr(raw_hdrs, "items") else {}
+                hdr_copy["Cache-Control"] = _WAGA_NO_CACHE_VALUE
+                self.headers = hdr_copy
+        elif isinstance(raw_hdrs, dict):
+            hdr_copy = dict(raw_hdrs)
+            hdr_copy["Cache-Control"] = _WAGA_NO_CACHE_VALUE
+            self.headers = hdr_copy
+        else:
+            self.headers = {"Cache-Control": _WAGA_NO_CACHE_VALUE}
+
+        self.status = getattr(resp, "status", getattr(resp, "code", 200))
+
+    def _check_deadline(self) -> None:
+        if time.monotonic() > self._deadline:
+            self.close()
+            raise TimeoutError("Upstream read monotonic deadline exceeded")
+
+    def _fill_buffer(self, min_bytes: int = 65536) -> None:
+        while not self._eof and len(self._buf) < min_bytes:
+            self._check_deadline()
+            to_read = max(65536, min_bytes - len(self._buf))
+            chunk = self._resp.read(to_read)
+            if not chunk:
+                self._eof = True
+                break
+            self._check_deadline()
+            self._bytes_read += len(chunk)
+            if self._bytes_read > self._max_bytes:
+                self.close()
+                raise ValueError(
+                    f"Upstream response exceeded max allowed bytes ({self._max_bytes})"
+                )
+            self._buf.extend(chunk)
+
+    def read(self, amt: int | None = None) -> bytes:
+        self._check_deadline()
+        if amt == 0:
+            return b""
+        if amt is None or amt < 0:
+            while not self._eof:
+                self._fill_buffer(len(self._buf) + 65536)
+            out = bytes(self._buf)
+            self._buf.clear()
+            return out
+
+        target = int(amt)
+        if len(self._buf) < target and not self._eof:
+            self._fill_buffer(target)
+        out = bytes(self._buf[:target])
+        del self._buf[:target]
+        return out
+
+    def readline(self, limit: int = -1) -> bytes:
+        self._check_deadline()
+        while True:
+            nl_idx = self._buf.find(b"\n")
+            if nl_idx != -1:
+                end = nl_idx + 1
+                if 0 <= limit < end:
+                    end = limit
+                out = bytes(self._buf[:end])
+                del self._buf[:end]
+                return out
+            if 0 <= limit <= len(self._buf):
+                out = bytes(self._buf[:limit])
+                del self._buf[:limit]
+                return out
+            if self._eof:
+                out = bytes(self._buf)
+                self._buf.clear()
+                return out
+            self._fill_buffer(len(self._buf) + 4096)
+
+    def getcode(self):
+        return self.status
+
+    def info(self):
+        return self.headers
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            try:
+                close_fn = getattr(self._resp, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            finally:
+                if callable(self._on_close):
+                    cb, self._on_close = self._on_close, None
+                    cb()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+def _waga_load_dead_nodes(path: str | None = None) -> set[str]:
+    target = _WagaPath(path or os.environ.get("WAGA_DEAD_NODES_FILE", _WAGA_DEAD_NODES_FILE))
+    if not target.is_file():
+        return set()
+    dead: set[str] = set()
+    for raw in target.read_text(encoding="utf-8", errors="ignore").splitlines():
+        item = raw.strip().lower()
+        if item and not item.startswith("#"):
+            dead.add(item)
+    return dead
+
+
+def _waga_extract_uri_host(uri: str) -> str:
+    s = uri.strip()
+    if not s:
+        return ""
+    if s.startswith("vmess://"):
+        import base64 as _b64
+        try:
+            payload = s[8:].strip()
+            payload += "=" * (-len(payload) % 4)
+            obj = json.loads(_b64.b64decode(payload).decode("utf-8", errors="ignore"))
+            return str(obj.get("add", "")).strip().lower()
+        except Exception:
+            return ""
+    if "://" in s:
+        from urllib.parse import urlsplit as _urlsplit
+        try:
+            return (_urlsplit(s).hostname or "").strip().lower()
+        except Exception:
+            return ""
+    if "|" in s:
+        return s.split("|", 1)[0].strip().lower()
+    return ""
+
+
+def _waga_filter_dead_nodes(entries: list[str], dead_hosts: set[str] | None = None) -> list[str]:
+    dead = dead_hosts if dead_hosts is not None else _waga_load_dead_nodes()
+    if not dead or not entries:
+        return entries
+    alive = [e for e in entries if _waga_extract_uri_host(e) not in dead]
+    return alive if alive else entries
+
+
+def _waga_bounded_http_error_body(err, max_bytes: int = 65536, timeout: float = 5.0) -> bytes:
+    fp = getattr(err, "fp", None)
+    if fp is None:
+        return b""
+    wrapped = _WagaHardenedResponse(fp, deadline=time.monotonic() + timeout, max_bytes=max_bytes)
+    try:
+        return wrapped.read()
+    except Exception:
+        return b""
+    finally:
+        wrapped.close()
+
+
+def _waga_open_with_semaphore(open_callable, req, timeout: float = 15.0, max_bytes: int = 16 * 1024 * 1024):
+    if not _WAGA_SUB_SEMAPHORE.acquire(timeout=min(float(timeout), 10.0)):
+        raise TimeoutError("Upstream fetch concurrency semaphore timeout")
+    released = False
+    rel_lock = _waga_threading.Lock()
+
+    def _release_once():
+        nonlocal released
+        with rel_lock:
+            if not released:
+                released = True
+                _WAGA_SUB_SEMAPHORE.release()
+
+    try:
+        deadline = time.monotonic() + float(timeout)
+        raw = open_callable(req, timeout=timeout)
+        if isinstance(raw, _WagaHardenedResponse):
+            prev_close = raw._on_close
+            raw._on_close = lambda: (_release_once(), prev_close() if callable(prev_close) else None)
+            return raw
+        return _WagaHardenedResponse(raw, deadline=deadline, max_bytes=max_bytes, on_close=_release_once)
+    except urllib.error.HTTPError as err:
+        try:
+            _waga_bounded_http_error_body(err)
+        finally:
+            _release_once()
+        raise
+    except Exception:
+        _release_once()
+        raise
+# <<< WAGA_SUB_RUNTIME_V163_END <<<
+
 
 # Под systemd waga-sub работает без root (DynamicUser): конфиг и сертификат ему передаёт
 # systemd через LoadCredential в $CREDENTIALS_DIRECTORY.

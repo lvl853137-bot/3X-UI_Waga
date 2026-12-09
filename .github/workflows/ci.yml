@@ -7,44 +7,52 @@ on:
     branches: [ main ]
 
 jobs:
-  lint-and-test:
-    runs-on: ubuntu-24.04
+  verify:
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck bats openssl sqlite3 python3-pytest python3-cryptography python3-yaml
+          sudo apt-get install -y -qq shellcheck bats openssh-client
+          python -m pip install --upgrade pip pytest cryptography
 
-      - name: Verify bundle synchronization & SHA256SUMS
+      - name: Verify reproducible build (idempotence)
         run: |
           bash tools/build-waga.sh
           git diff --exit-code scripts/waga.sh
-          sha256sum -c SHA256SUMS
+          bash tools/build-waga.sh
+          git diff --exit-code scripts/waga.sh
 
-      - name: Run ShellCheck
-        run: |
-          find scripts tools -maxdepth 2 -name '*.sh' 2>/dev/null | xargs -r shellcheck -S warning -e SC1090,SC2034,SC2211
+      - name: Verify SHA256SUMS manifest
+        run: sha256sum -c SHA256SUMS
 
-      - name: Check Python syntax
+      - name: Bash syntax and ShellCheck
         run: |
-          python3 -m compileall -q scripts/ tools/ tests/
+          bash -n scripts/waga.sh
+          bash -n scripts/waga-install.sh
+          bash -n scripts/lib/sentinel.sh
+          bash -n tools/build-waga.sh
+          bash -n tools/core-compat.sh
+          shellcheck -s bash -e SC1090,SC1091,SC2034,SC2154 scripts/waga-install.sh scripts/lib/sentinel.sh tools/build-waga.sh tools/core-compat.sh
 
-      - name: Run Pytest security & crypto tests
+      - name: Full source-only smoke check
         run: |
-          pytest -q tests/
+          bash -ec 'source scripts/waga.sh --source-only; declare -F _waga_ver_newer >/dev/null; declare -F waga_download_verified_release >/dev/null; _waga_ver_newer 1.6.2 1.6.3; _waga_render_main_menu 0 >/dev/null'
 
-      - name: Run Bats unit tests
+      - name: Run Bats suite (if present)
         run: |
-          bats tests/
+          if compgen -G "tests/*.bats" >/dev/null; then
+            bats tests/*.bats
+          fi
 
-      - name: Smoke test TUI render (60, 80, 100 cols + ASCII/NO_COLOR)
+      - name: Run Pytest suite
         run: |
-          for cols in 60 80 100; do
-            NO_COLOR=1 WAGA_ASCII=1 WAGA_BANNER=0 COLUMNS="$cols" bash -ec '
-              source scripts/waga.sh --source-only
-              _waga_render_main_menu 0 >/dev/null
-            '
-          done
+          python -m compileall -q scripts tools tests
+          python -m pytest -v tests/

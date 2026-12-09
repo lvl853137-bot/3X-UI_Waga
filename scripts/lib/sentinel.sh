@@ -1,5 +1,5 @@
 # ==============================================================================
-# WAGA Module: 4-Level Sentinel Health Engine & Anti-Loop Self-Healing (v1.6.2)
+# WAGA Module: 4-Level Sentinel Health Engine & Anti-Loop Self-Healing (v1.6.3)
 # ==============================================================================
 
 WAGA_SENTINEL_STATE_DIR="${WAGA_SENTINEL_STATE_DIR:-/var/lib/waga/sentinel}"
@@ -7,23 +7,53 @@ WAGA_SUB_NODES_CONF="${WAGA_SUB_NODES_CONF:-/etc/waga/sub-nodes.conf}"
 WAGA_SENTINEL_MAX_RESTARTS="${WAGA_SENTINEL_MAX_RESTARTS:-3}"
 WAGA_SENTINEL_WINDOW_SEC="${WAGA_SENTINEL_WINDOW_SEC:-600}"
 
-_waga_sentinel_check_port() {
-  local port="$1" proto="${2:-tcp}"
-  if [[ "$proto" == "udp" ]]; then
-    ss -H -uln 2>/dev/null | awk '{print $4}' | grep -qE "(:|\])${port}$"
-  else
-    ss -H -tln 2>/dev/null | awk '{print $4}' | grep -qE "(:|\])${port}$"
+_waga_sentinel_valid_endpoint() {
+  local host="$1" port="$2"
+  [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 1
+  (( 10#$port >= 1 && 10#$port <= 65535 )) || return 1
+  [[ ${#host} -ge 1 && ${#host} -le 253 ]] || return 1
+  if [[ "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]]; then
+    return 0
   fi
+  if [[ "$host" =~ ^[0-9A-Fa-f:]+$ && "$host" == *:* ]]; then
+    return 0
+  fi
+  return 1
+}
+
+_waga_sentinel_tcp_connect() {
+  local host="$1" port="$2" timeout_sec="${3:-4}"
+  _waga_sentinel_valid_endpoint "$host" "$port" || return 1
+  local py_bin=""
+  if command -v python3 >/dev/null 2>&1; then
+    py_bin="python3"
+  elif command -v python >/dev/null 2>&1; then
+    py_bin="python"
+  fi
+  if [[ -n "$py_bin" ]]; then
+    "$py_bin" - "$host" "$port" "$timeout_sec" <<'PY'
+import socket, sys
+host = sys.argv[1]
+port = int(sys.argv[2])
+tout = float(sys.argv[3])
+with socket.create_connection((host, port), timeout=tout):
+    pass
+PY
+    return $?
+  fi
+  timeout "$timeout_sec" nc -z -w "$timeout_sec" "$host" "$port" >/dev/null 2>&1
 }
 
 _waga_sentinel_probe_local() {
   local port="$1"
-  timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}" 2>/dev/null
+  _waga_sentinel_tcp_connect "127.0.0.1" "$port" "3"
 }
 
 _waga_sentinel_probe_tls() {
   local host="$1" port="${2:-443}" sni="${3:-$1}"
-  command -v openssl >/dev/null 2>&1 || return 0
+  _waga_sentinel_valid_endpoint "$host" "$port" || return 1
+  _waga_sentinel_valid_endpoint "$sni" "443" || return 1
+  command -v openssl >/dev/null 2>&1 || return 1
   timeout 4 openssl s_client -connect "${host}:${port}" -servername "${sni}" </dev/null >/dev/null 2>&1
 }
 
@@ -37,7 +67,7 @@ _waga_sentinel_can_restart() {
   now=$(date +%s)
   cutoff=$((now - window_sec))
   touch "$stamp_file"
-  awk -v cutoff="$cutoff" '$1 >= cutoff' "$stamp_file" >"${stamp_file}.tmp" && mv "${stamp_file}.tmp" "$stamp_file"
+  awk -v cutoff="$cutoff" '$1 >= cutoff' "$stamp_file" >"${stamp_file}.tmp.$$" && mv -f "${stamp_file}.tmp.$$" "$stamp_file"
   count=$(wc -l <"$stamp_file" | tr -d ' ')
   if (( count >= max_restarts )); then
     return 1
@@ -49,18 +79,31 @@ _waga_sentinel_can_restart() {
 _waga_sentinel_update_sub_nodes() {
   mkdir -p "$WAGA_SENTINEL_STATE_DIR"
   local dead_file="${WAGA_SENTINEL_STATE_DIR}/dead_nodes.list"
-  : >"$dead_file"
-  [[ -f "$WAGA_SUB_NODES_CONF" ]] || return 0
+  local tmp_dead="${dead_file}.tmp.$$"
+  : >"$tmp_dead"
+  if [[ ! -f "$WAGA_SUB_NODES_CONF" ]]; then
+    mv -f "$tmp_dead" "$dead_file"
+    return 0
+  fi
   local host port label
   while IFS='|' read -r host port label || [[ -n "${host:-}" ]]; do
-    host="${host//$''/}"
-    port="${port//$''/}"
+    host="${host//$'\r'/}"
+    port="${port//$'\r'/}"
+    host="${host#"${host%%[![:space:]]*}"}"
+    host="${host%"${host##*[![:space:]]}"}"
+    port="${port#"${port%%[![:space:]]*}"}"
+    port="${port%"${port##*[![:space:]]}"}"
     [[ -z "$host" || "$host" == \#* ]] && continue
     port="${port:-443}"
-    if ! timeout 4 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null; then
-      echo "$host" >>"$dead_file"
+    if ! _waga_sentinel_valid_endpoint "$host" "$port"; then
+      echo "invalid_node_entry" >>"$tmp_dead"
+      continue
+    fi
+    if ! _waga_sentinel_tcp_connect "$host" "$port" "4"; then
+      echo "$host" >>"$tmp_dead"
     fi
   done <"$WAGA_SUB_NODES_CONF"
+  mv -f "$tmp_dead" "$dead_file"
 }
 
 _waga_sentinel_check_integrity() {
@@ -70,25 +113,51 @@ _waga_sentinel_check_integrity() {
       echo "nginx_config_invalid"
       ok=0
     fi
+  elif [[ "${WAGA_SENTINEL_REQUIRE_NGINX:-0}" == "1" ]]; then
+    echo "nginx_check_unavailable"
+    ok=0
   fi
-  if command -v sqlite3 >/dev/null 2>&1 && [[ -f /etc/x-ui/x-ui.db ]]; then
-    local qcheck
-    qcheck=$(sqlite3 -cmd ".timeout 2000" /etc/x-ui/x-ui.db "PRAGMA quick_check;" 2>/dev/null | head -n1 || echo "err")
-    if [[ "$qcheck" != "ok" ]]; then
-      echo "xui_db_corrupt"
+
+  if [[ -f /etc/x-ui/x-ui.db ]]; then
+    if command -v sqlite3 >/dev/null 2>&1; then
+      local qcheck
+      qcheck=$(sqlite3 -cmd ".timeout 2000" /etc/x-ui/x-ui.db "PRAGMA quick_check;" 2>/dev/null | head -n1 || echo "err")
+      if [[ "$qcheck" != "ok" ]]; then
+        echo "xui_db_corrupt"
+        ok=0
+      fi
+    elif command -v python3 >/dev/null 2>&1; then
+      if ! python3 -c "import sqlite3,sys; c=sqlite3.connect('/etc/x-ui/x-ui.db',timeout=2.0); r=c.execute('PRAGMA quick_check;').fetchone(); sys.exit(0 if r and r[0]=='ok' else 1)" 2>/dev/null; then
+        echo "xui_db_corrupt"
+        ok=0
+      fi
+    else
+      echo "xui_db_check_unavailable"
       ok=0
     fi
+  elif [[ "${WAGA_SENTINEL_REQUIRE_DB:-0}" == "1" ]]; then
+    echo "xui_db_missing"
+    ok=0
   fi
   (( ok == 1 ))
 }
 
 _waga_sentinel_heal_unit() {
   local unit="$1"
-  if _waga_sentinel_can_restart "$unit"; then
-    systemctl restart "$unit" 2>/dev/null || true
-    return 0
+  if ! _waga_sentinel_can_restart "$unit"; then
+    return 2
   fi
-  return 1
+  if ! systemctl restart "$unit" >/dev/null 2>&1; then
+    return 1
+  fi
+  sleep 1
+  if ! systemctl is-active --quiet "$unit" 2>/dev/null; then
+    return 1
+  fi
+  if [[ "$unit" == "x-ui" ]]; then
+    pgrep -f '[x]ray' >/dev/null 2>&1 || return 1
+  fi
+  return 0
 }
 
 waga_sentinel_run() {
@@ -102,8 +171,12 @@ waga_sentinel_run() {
     exec 9>"$lock_file"
     if ! flock -n 9; then
       exec 9>&-
-      echo "Sentinel уже выполняется"
-      return 0
+      if [[ "$mode" == "--json" ]]; then
+        printf '{"ok":false,"status":"BUSY","issues":"sentinel_busy"}\n'
+      else
+        echo "BUSY: Sentinel уже выполняется"
+      fi
+      return 75
     fi
     trap 'exec 9>&- 2>/dev/null || true' RETURN
   fi
@@ -111,7 +184,7 @@ waga_sentinel_run() {
   local issues=()
   local healed=()
   local blocked=()
-  local l1_ok=1 l2_ok=1 l3_ok=1 l4_ok=1
+  local l1_ok=1 l2_tcp_ok=1 l2_udp_ok=1 l3_ok=1 l4_ok=1
   local xui_proc=0 xray_proc=0 nginx_proc=0 sub_proc=0
   local need_nginx=0 need_sub=0
 
@@ -138,39 +211,51 @@ waga_sentinel_run() {
   if (( need_nginx == 1 && nginx_proc == 0 )); then issues+=("nginx_down"); l1_ok=0; fi
   if (( need_sub == 1 && sub_proc == 0 )); then issues+=("waga-sub_down"); l1_ok=0; fi
 
-  # --- Level 2: Local Socket & Loopback Port Probes (pipefail-safe) ---
+  # --- Level 2: Separate TCP & UDP Socket Diagnostics ---
   if (( xray_proc == 1 )); then
-    local listen_ports
-    listen_ports=$({ ss -H -tlnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
-    if [[ -z "$listen_ports" ]]; then
-      issues+=("xray_no_ports")
-      l2_ok=0
+    local tcp_ports udp_ports
+    tcp_ports=$({ ss -H -tlnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
+    udp_ports=$({ ss -H -ulnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
+    if [[ -z "$tcp_ports" ]]; then
+      issues+=("xray_no_tcp_ports")
+      l2_tcp_ok=0
     else
       local p
-      for p in $listen_ports; do
+      for p in $tcp_ports; do
         if ! _waga_sentinel_probe_local "$p"; then
-          issues+=("xray_port_${p}_unresponsive")
-          l2_ok=0
+          issues+=("xray_tcp_port_${p}_unresponsive")
+          l2_tcp_ok=0
         fi
       done
+    fi
+    if [[ "${WAGA_SENTINEL_REQUIRE_UDP:-0}" == "1" && -z "$udp_ports" ]]; then
+      issues+=("xray_no_udp_ports")
+      l2_udp_ok=0
     fi
   fi
 
   if (( sub_proc == 1 )); then
     local sub_port="${WAGA_SUB_PORT:-8843}"
     if ! _waga_sentinel_probe_local "$sub_port"; then
-      issues+=("waga-sub_port_${sub_port}_unresponsive")
-      l2_ok=0
+      issues+=("waga-sub_tcp_port_${sub_port}_unresponsive")
+      l2_tcp_ok=0
     fi
   fi
 
-  # --- Level 3: External Nodes & Optional TLS/SNI Probe ---
+  local l2_ok=1
+  (( l2_tcp_ok == 1 && l2_udp_ok == 1 )) || l2_ok=0
+
+  # --- Level 3: External Nodes & Fail-Closed TLS/SNI Probe ---
   _waga_sentinel_update_sub_nodes
   if [[ -s "${WAGA_SENTINEL_STATE_DIR}/dead_nodes.list" ]]; then
     l3_ok=0
+    issues+=("l3_external_nodes_degraded")
   fi
-  if [[ "${WAGA_SENTINEL_TLS_CHECK:-0}" == "1" && -n "${WAGA_TLS_PROBE_HOST:-}" ]]; then
-    if ! _waga_sentinel_probe_tls "${WAGA_TLS_PROBE_HOST}" "${WAGA_TLS_PROBE_PORT:-443}" "${WAGA_TLS_PROBE_SNI:-$WAGA_TLS_PROBE_HOST}"; then
+  if [[ "${WAGA_SENTINEL_TLS_CHECK:-0}" == "1" || "${WAGA_SENTINEL_REQUIRE_TLS:-0}" == "1" ]]; then
+    if [[ -z "${WAGA_TLS_PROBE_HOST:-}" ]]; then
+      issues+=("external_tls_probe_unconfigured")
+      l3_ok=0
+    elif ! _waga_sentinel_probe_tls "${WAGA_TLS_PROBE_HOST}" "${WAGA_TLS_PROBE_PORT:-443}" "${WAGA_TLS_PROBE_SNI:-$WAGA_TLS_PROBE_HOST}"; then
       issues+=("external_tls_handshake_failed")
       l3_ok=0
     fi
@@ -186,12 +271,22 @@ waga_sentinel_run() {
     done
   fi
 
-  if [[ "$mode" == "--json" ]]; then
-    printf '{"ok":%s,"L1_procs":%d,"L2_ports":%d,"L3_external":%d,"L4_integrity":%d,"xui":%d,"xray":%d,"nginx":%d,"waga_sub":%d,"issues":"%s"}\n'       "$([[ ${#issues[@]} -eq 0 ]] && echo true || echo false)"       "$l1_ok" "$l2_ok" "$l3_ok" "$l4_ok"       "$xui_proc" "$xray_proc" "$nginx_proc" "$sub_proc"       "${issues[*]:-none}"
-    return 0
+  local is_ok=0
+  if (( ${#issues[@]} == 0 && l1_ok == 1 && l2_ok == 1 && l3_ok == 1 && l4_ok == 1 )); then
+    is_ok=1
   fi
 
-  if (( ${#issues[@]} == 0 )); then
+  if [[ "$mode" == "--json" ]]; then
+    printf '{"ok":%s,"status":"%s","L1_procs":%d,"L2_ports":%d,"L2_tcp":%d,"L2_udp":%d,"L3_external":%d,"L4_integrity":%d,"xui":%d,"xray":%d,"nginx":%d,"waga_sub":%d,"issues":"%s"}\n' \
+      "$([[ $is_ok -eq 1 ]] && echo true || echo false)" \
+      "$([[ $is_ok -eq 1 ]] && echo HEALTHY || echo DEGRADED)" \
+      "$l1_ok" "$l2_ok" "$l2_tcp_ok" "$l2_udp_ok" "$l3_ok" "$l4_ok" \
+      "$xui_proc" "$xray_proc" "$nginx_proc" "$sub_proc" \
+      "${issues[*]:-none}"
+    [[ $is_ok -eq 1 ]] && return 0 || return 1
+  fi
+
+  if (( is_ok == 1 )); then
     echo "✓ Sentinel (4-Level): все службы, порты и конфигурации работают штатно."
     return 0
   fi
@@ -199,33 +294,42 @@ waga_sentinel_run() {
   echo "! Sentinel обнаружил проблемы: ${issues[*]}"
   if [[ "$mode" == "heal" ]]; then
     local issue_str=" ${issues[*]} "
+    local rc=0
 
     if [[ "$issue_str" == *" xui_db_corrupt "* ]]; then
       blocked+=("x-ui:db_corrupt")
-    elif [[ "$issue_str" == *" x-ui_down "* || "$issue_str" == *" xray_down "* || "$issue_str" == *" xray_no_ports "* || "$issue_str" == *" xray_port_"* ]]; then
-      if _waga_sentinel_heal_unit "x-ui"; then
+    elif [[ "$issue_str" == *" x-ui_down "* || "$issue_str" == *" xray_down "* || "$issue_str" == *" xray_no_tcp_ports "* || "$issue_str" == *" xray_tcp_port_"* ]]; then
+      rc=0; _waga_sentinel_heal_unit "x-ui" || rc=$?
+      if (( rc == 0 )); then
         healed+=("x-ui")
-        sleep 2
+      elif (( rc == 2 )); then
+        blocked+=("x-ui:rate_limited")
       else
-        blocked+=("x-ui")
+        blocked+=("x-ui:restart_failed")
       fi
     fi
 
     if [[ "$issue_str" == *" nginx_config_invalid "* ]]; then
       blocked+=("nginx:config_invalid")
     elif [[ "$issue_str" == *" nginx_down "* ]]; then
-      if _waga_sentinel_heal_unit "nginx"; then
+      rc=0; _waga_sentinel_heal_unit "nginx" || rc=$?
+      if (( rc == 0 )); then
         healed+=("nginx")
+      elif (( rc == 2 )); then
+        blocked+=("nginx:rate_limited")
       else
-        blocked+=("nginx")
+        blocked+=("nginx:restart_failed")
       fi
     fi
 
-    if [[ "$issue_str" == *" waga-sub_down "* || "$issue_str" == *" waga-sub_port_"* ]]; then
-      if _waga_sentinel_heal_unit "waga-sub"; then
+    if [[ "$issue_str" == *" waga-sub_down "* || "$issue_str" == *" waga-sub_tcp_port_"* ]]; then
+      rc=0; _waga_sentinel_heal_unit "waga-sub" || rc=$?
+      if (( rc == 0 )); then
         healed+=("waga-sub")
+      elif (( rc == 2 )); then
+        blocked+=("waga-sub:rate_limited")
       else
-        blocked+=("waga-sub")
+        blocked+=("waga-sub:restart_failed")
       fi
     fi
 
@@ -234,9 +338,9 @@ waga_sentinel_run() {
     fi
 
     if (( ${#blocked[@]} > 0 )); then
-      echo "✗ Sentinel заблокировал авторестарт (анти-луп или ошибка целостности): ${blocked[*]}" >&2
+      echo "✗ Sentinel заблокировал или не смог завершить восстановление: ${blocked[*]}" >&2
       if declare -F waga_tg_send >/dev/null 2>&1; then
-        waga_tg_send "🚨 Sentinel: автоперезапуск заблокирован (${blocked[*]})! Проблемы: ${issues[*]}"
+        waga_tg_send "🚨 Sentinel: сбой восстановления (${blocked[*]})! Проблемы: ${issues[*]}"
       fi
       return 1
     fi

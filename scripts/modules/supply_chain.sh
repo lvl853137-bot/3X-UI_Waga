@@ -3,7 +3,7 @@
 # ==============================================================================
 
 # Pinned OpenSSH Ed25519 public key(s) for verifying SHA256SUMS.sig
-WAGA_PINNED_SIGNERS_DEFAULT='waga-release@3x-ui-waga ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIkTEyhu1783GyWx++i4Fh3/lppN4b7GtAOLEV3JdM1M'
+WAGA_PINNED_SIGNERS_DEFAULT='waga-release@3x-ui-waga ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6jsWEgFSMHuBif6GO/eYR1b5X3rdw7y5dPh3FQV2CV'
 
 WAGA_MANDATORY_RELEASE_FILES=(
   "VERSION"
@@ -108,25 +108,6 @@ waga_verify_release_bundle() {
   return 0
 }
 
-waga_download_verified_release() {
-  # Args: <base_raw_or_release_url> <out_stage_dir> [current_version] [allow_downgrade]
-  local base_url="${1%/}"
-  local stage_dir="$2"
-  local current_ver="${3:-}"
-  local allow_downgrade="${4:-0}"
-
-  mkdir -p "${stage_dir}/scripts" "${stage_dir}/tools" "${stage_dir}/data"
-  curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/SHA256SUMS" -o "${stage_dir}/SHA256SUMS" || return 1
-  curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/SHA256SUMS.sig" -o "${stage_dir}/SHA256SUMS.sig" || return 1
-
-  local rel asset_name
-  for rel in "${WAGA_MANDATORY_RELEASE_FILES[@]}"; do
-    asset_name=$(basename "$rel")
-    curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/${asset_name}" -o "${stage_dir}/${rel}" || return 1
-  done
-
-  waga_verify_release_bundle "$stage_dir" "$current_ver" "$allow_downgrade"
-}
 
 # Поддержка нескольких публичных ключей Ed25519 для бесшовной плановой ротации
 WAGA_PINNED_SIGNERS_LIST="${WAGA_PINNED_SIGNERS:-$WAGA_PINNED_SIGNERS_DEFAULT}"

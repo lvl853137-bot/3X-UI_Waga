@@ -11,7 +11,7 @@ if [[ -z "${WAGA_RAW_BASE:-}" ]]; then
     WAGA_RAW_BASE="https://github.com/${WAGA_REPO}/releases/download/${WAGA_RELEASE_TAG}"
   fi
 fi
-WAGA_PINNED_SIGNERS_DEFAULT='waga-release@3x-ui-waga ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIkTEyhu1783GyWx++i4Fh3/lppN4b7GtAOLEV3JdM1M'
+WAGA_PINNED_SIGNERS_DEFAULT='waga-release@3x-ui-waga ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6jsWEgFSMHuBif6GO/eYR1b5X3rdw7y5dPh3FQV2CV'
 
 MANDATORY_FILES=(
   "VERSION"

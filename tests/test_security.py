@@ -34,7 +34,7 @@ def test_backup_aes_gcm_roundtrip_and_tamper():
     key = "super-secret-waga-key-2026"
     data = b"sqlite-db-binary-payload-12345"
     enc = backup_crypto.encrypt_bytes(data, key)
-    assert enc.startswith(b"WAGAGCM1")
+    assert enc.startswith((b"WAGAGCM1", b"WAGAGCM2"))
     assert backup_crypto.decrypt_bytes(enc, key) == data
 
     # Модификация любого байта шифротекста должна вызывать ошибку аутентификации
@@ -197,7 +197,7 @@ def test_v162_release_fixes():
     import shutil
     import subprocess
 
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.6.2"
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.6.3"
     assert not (ROOT / "ci (1).yml").exists(), "Duplicate ci (1).yml in repo root must be removed"
 
     install_txt = (ROOT / "scripts" / "waga-install.sh").read_text(encoding="utf-8")
@@ -232,5 +232,148 @@ def test_v162_release_fixes():
                 encoding="utf-8",
                 check=True,
             )
-            assert "WAGA v1.6.2" in res.stdout
+            assert f"WAGA v{(ROOT / 'VERSION').read_text(encoding='utf-8').strip()}" in res.stdout
+
+def test_v163_subscription_streaming_and_semaphore_lifetime(tmp_path):
+    import importlib.util
+    import io
+    import threading
+    import time
+
+    spec = importlib.util.spec_from_file_location("waga_sub_v163", ROOT / "scripts" / "waga-sub.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    for size in (65536, 1024 * 1024, 4 * 1024 * 1024, 8 * 1024 * 1024):
+        payload = b"A" * size
+        resp = mod._WagaHardenedResponse(io.BytesIO(payload), deadline=time.monotonic() + 10.0, max_bytes=16 * 1024 * 1024)
+        chunks = []
+        while True:
+            part = resp.read(16384)
+            if not part:
+                break
+            chunks.append(part)
+        assert sum(len(c) for c in chunks) == size
+
+    line_resp = mod._WagaHardenedResponse(io.BytesIO(b"line1\n" + (b"x" * 20000) + b"\nlast"), deadline=time.monotonic() + 5.0)
+    assert line_resp.readline() == b"line1\n"
+    assert len(line_resp.readline()) == 20001
+    assert line_resp.readline() == b"last"
+
+    mod._WAGA_SUB_SEMAPHORE = threading.BoundedSemaphore(1)
+    r1 = mod._waga_open_with_semaphore(lambda req, timeout=5.0: io.BytesIO(b"hello world"), "http://127.0.0.1/a", timeout=5.0)
+    assert mod._WAGA_SUB_SEMAPHORE.acquire(blocking=False) is False
+    assert r1.read() == b"hello world"
+    r1.close()
+    assert mod._WAGA_SUB_SEMAPHORE.acquire(blocking=False) is True
+    mod._WAGA_SUB_SEMAPHORE.release()
+
+    dead_file = tmp_path / "dead_nodes.list"
+    dead_file.write_text("bad.example.com\n", encoding="utf-8")
+    dead_set = mod._waga_load_dead_nodes(str(dead_file))
+    uris = [
+        "vless://11111111-1111-1111-1111-111111111111@bad.example.com:443#Dead",
+        "vless://11111111-1111-1111-1111-111111111111@good.example.com:443#Alive",
+    ]
+    filtered = mod._waga_filter_dead_nodes(uris, dead_set)
+    assert len(filtered) == 1 and "good.example.com" in filtered[0]
+    assert mod._waga_filter_dead_nodes([uris[0]], dead_set) == [uris[0]]
+
+
+def test_v163_streaming_backup_crypto_bounds_and_atomic_decrypt(tmp_path):
+    import importlib.util
+    import pytest
+
+    spec = importlib.util.spec_from_file_location("backup_crypto_v163", ROOT / "tools" / "backup_crypto.py")
+    crypto = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(crypto)
+
+    key_file = tmp_path / "backup.key"
+    key_file.write_bytes(b"super-secret-v163-key-material")
+    src = tmp_path / "payload.bin"
+    enc = tmp_path / "payload.bin.gcm"
+    dec = tmp_path / "payload.dec.bin"
+
+    original = os.urandom(200 * 1024 + 137)
+    src.write_bytes(original)
+
+    with pytest.raises(ValueError):
+        crypto.encrypt_file(src, enc, key_file, chunk_size=0)
+
+    crypto.encrypt_file(src, enc, key_file, chunk_size=65536)
+    assert enc.read_bytes().startswith(b"WAGAGCM2")
+    crypto.verify_file(enc, key_file)
+    crypto.decrypt_file(enc, dec, key_file)
+    assert dec.read_bytes() == original
+
+    # Verify backward-compatible WAGAGCM1 decryption
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _AESGCM
+    _raw_k = crypto.load_key(key_file)
+    _nonce1 = b"0123456789ab"
+    _blob1 = b"WAGAGCM1" + _nonce1 + _AESGCM(_raw_k).encrypt(_nonce1, b"legacy-v1-ok", b"WAGAGCM1")
+    assert crypto.decrypt_bytes(_blob1, b"super-secret-v163-key-material") == b"legacy-v1-ok"
+
+    tampered = tmp_path / "tampered.gcm"
+    bad_dec = tmp_path / "should_not_exist.bin"
+    raw = bytearray(enc.read_bytes())
+    raw[-5] ^= 0xFF
+    tampered.write_bytes(bytes(raw))
+    with pytest.raises(Exception):
+        crypto.decrypt_file(tampered, bad_dec, key_file)
+    assert not bad_dec.exists()
+
+
+def test_v163_sentinel_rce_protection_l3_and_source_only(tmp_path):
+    from pathlib import Path
+    import json
+    import shutil
+    import subprocess
+
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.6.3"
+
+    waga_txt = (ROOT / "scripts" / "waga.sh").read_text(encoding="utf-8")
+    assert waga_txt.count("fetch_release()") == 1
+    assert waga_txt.count("waga_download_verified_release()") == 1
+    assert 'WAGA_SIG_NS="waga-release"' in waga_txt
+    assert 'WAGA_SIG_ID="waga-release@3x-ui-waga"' in waga_txt
+    assert "waga-vpn-release" not in waga_txt
+    assert "IKtGDvOcp" not in waga_txt
+
+    bash_exe = next(
+        (c for c in (shutil.which("bash"), r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\bash.exe")
+         if c and Path(c).exists() and "system32" not in c.lower()),
+        None,
+    )
+    if not bash_exe:
+        return
+
+    res = subprocess.run(
+        [bash_exe, "-ec", "source scripts/waga.sh --source-only; declare -F _waga_ver_newer >/dev/null; _waga_ver_newer 1.6.2 1.6.3 && _waga_render_main_menu 0"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert "WAGA v1.6.3" in res.stdout
+
+    pwn_marker = tmp_path / "pwned.txt"
+    nodes_conf = tmp_path / "sub-nodes.conf"
+    state_dir = tmp_path / "sentinel_state"
+    nodes_conf.write_text(f"127.0.0.1; touch {pwn_marker.as_posix()}|443|evil\n", encoding="utf-8")
+
+    env = dict(os.environ, WAGA_SUB_NODES_CONF=str(nodes_conf), WAGA_SENTINEL_STATE_DIR=str(state_dir))
+    sres = subprocess.run(
+        [bash_exe, "-c", "source scripts/lib/sentinel.sh; waga_sentinel_run --json"],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert not pwn_marker.exists(), "RCE through sub-nodes.conf hostname must be impossible!"
+    data = json.loads(sres.stdout.strip().splitlines()[-1])
+    assert data["L3_external"] == 0
+    assert data["ok"] is False
+    assert "l3_external_nodes_degraded" in data["issues"]
 

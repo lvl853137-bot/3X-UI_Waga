@@ -45,11 +45,117 @@ _waga_render_main_menu() {
 ' "$border"
 }
 
-[[ "${1:-}" == "--source-only" ]] && { return 0 2>/dev/null || exit 0; }
+# [v1.6.3] deferred --source-only exit until EOF after all functions are loaded
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.6.2"
-WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
+WAGA_VERSION="1.6.3"
+
+# >>> WAGA_VERIFIED_RELEASE_V163_START >>>
+WAGA_SIG_NS="waga-release"
+WAGA_SIG_ID="waga-release@3x-ui-waga"
+WAGA_PINNED_SIGNER_V163='waga-release@3x-ui-waga ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6jsWEgFSMHuBif6GO/eYR1b5X3rdw7y5dPh3FQV2CV'
+
+_waga_ver_newer() {
+  local current="${1#v}" candidate="${2#v}"
+  [[ -n "$candidate" ]] || return 1
+  [[ -z "$current" ]] && return 0
+  [[ "$current" == "$candidate" ]] && return 1
+  local first
+  first=$(printf '%s
+%s
+' "$current" "$candidate" | sort -V | head -n1)
+  [[ "$first" == "$current" ]]
+}
+
+waga_download_verified_release() {
+  local out_dir="$1"
+  local target_tag="${2:-latest}"
+  local repo="${WAGA_REPO:-lvl853137-bot/3X-UI_Waga}"
+  local base_url
+  if [[ "$target_tag" == "latest" ]]; then
+    base_url="https://github.com/${repo}/releases/latest/download"
+  else
+    base_url="https://github.com/${repo}/releases/download/${target_tag}"
+  fi
+
+  mkdir -p "${out_dir}/scripts" "${out_dir}/tools" "${out_dir}/data"
+  curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/SHA256SUMS" -o "${out_dir}/SHA256SUMS"
+  curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/SHA256SUMS.sig" -o "${out_dir}/SHA256SUMS.sig"
+
+  local signers_tmp clean_sums
+  signers_tmp=$(mktemp /tmp/waga_rel_signers.XXXXXX)
+  clean_sums=$(mktemp /tmp/waga_rel_sums.XXXXXX)
+  trap 'rm -f "$signers_tmp" "$clean_sums"' RETURN
+
+  if [[ -f /etc/waga/allowed_signers ]]; then
+    cp -f /etc/waga/allowed_signers "$signers_tmp"
+  else
+    printf '%s
+' "${WAGA_PINNED_SIGNERS:-$WAGA_PINNED_SIGNER_V163}" >"$signers_tmp"
+  fi
+  chmod 600 "$signers_tmp"
+
+  ssh-keygen -Y verify -f "$signers_tmp" -I "${WAGA_SIG_ID}" -n "${WAGA_SIG_NS}" -s "${out_dir}/SHA256SUMS.sig" <"${out_dir}/SHA256SUMS" >/dev/null 2>&1 || return 1
+
+  tr -d '
+' <"${out_dir}/SHA256SUMS" >"$clean_sums"
+  local files=(
+    "VERSION"
+    "scripts/waga.sh"
+    "scripts/waga-install.sh"
+    "scripts/waga-sub.py"
+    "tools/backup_crypto.py"
+    "tools/core-compat.sh"
+    "data/domains.json"
+    "data/routing.json"
+  )
+  local rel bname
+  for rel in "${files[@]}"; do
+    bname="$(basename "$rel")"
+    if ! curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/${bname}" -o "${out_dir}/${rel}" 2>/dev/null; then
+      curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/${rel}" -o "${out_dir}/${rel}"
+    fi
+    grep -Eq "^[0-9a-f]{64}[[:space:]]+${rel}$" "$clean_sums" || return 1
+  done
+
+  (cd "$out_dir" && sha256sum -c "$clean_sums" >/dev/null 2>&1) || return 1
+  WAGA_VERIFIED_VERSION="$(tr -d ' 	
+' <"${out_dir}/VERSION")"
+  export WAGA_VERIFIED_VERSION
+
+  local current_ver="${WAGA_VERSION:-0.0.0}"
+  if [[ "${WAGA_ALLOW_DOWNGRADE:-0}" != "1" && "$WAGA_VERIFIED_VERSION" != "${current_ver#v}" ]]; then
+    if ! _waga_ver_newer "$current_ver" "$WAGA_VERIFIED_VERSION"; then
+      echo "ERROR: Downgrade blocked (${current_ver} -> ${WAGA_VERIFIED_VERSION})" >&2
+      return 1
+    fi
+  fi
+  return 0
+}
+
+fetch_release() {
+  local dest_dir="$1"
+  local tag="${2:-${WAGA_RELEASE_TAG:-latest}}"
+  waga_download_verified_release "$dest_dir" "$tag"
+}
+
+waga_tg_send_document_safe() {
+  local token="$1" chat_id="$2" doc_path="$3" caption="${4:-}"
+  [[ -n "$token" && -n "$chat_id" && -f "$doc_path" ]] || return 1
+  local resp
+  resp=$(
+    printf 'url = "https://api.telegram.org/bot%s/sendDocument"
+' "$token" |
+    curl -fsS --connect-timeout 15 --max-time 120 --config - \
+      -F "chat_id=${chat_id}" \
+      -F "caption=${caption}" \
+      -F "document=@${doc_path}" 2>/dev/null
+  ) || return 1
+  [[ "$resp" == *'"ok":true'* || "$resp" == *'"ok": true'* ]]
+}
+# <<< WAGA_VERIFIED_RELEASE_V163_END <<<
+
+WAGA_RAW="https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/download/"
 # Файлы новой версии берём из её тега, а не из меняющейся ветки main.
 waga_rel_dl() { echo "https://github.com/lvl853137-bot/3X-UI_Waga/releases/download/v$1"; }
 
@@ -129,14 +235,17 @@ dns_a() { # домен → IPv4 по одному в строке
   printf '%s' "$r"
 }
 
-[[ $EUID -eq 0 ]] || die "Запустите от root: sudo -i, затем команду ещё раз."
-[[ -f $XUI_ENV && -f $WAGA_ENV ]] || die "Не найдена установка – сначала поставьте сервер скриптом waga-install.sh."
+if [[ "${1:-}" != "--source-only" && "${WAGA_SOURCE_ONLY:-0}" != "1" ]]; then [[ $EUID -eq 0 ]] || die "Запустите от root: sudo -i, затем команду ещё раз."; fi
+if [[ "${1:-}" != "--source-only" && "${WAGA_SOURCE_ONLY:-0}" != "1" ]]; then [[ -f $XUI_ENV && -f $WAGA_ENV ]] || die "Не найдена установка – сначала поставьте сервер скриптом waga-install.sh."; fi
 # shellcheck disable=SC1090
-. "$XUI_ENV"; . "$WAGA_ENV"
+if [[ -f "/etc/waga/waga.env" ]]; then [[ -f "$XUI_ENV" ]] && source "$XUI_ENV"; . "$WAGA_ENV" || true; fi
 
 API=""; API_OK=no
 for scheme in https http; do
+  : "${XUI_PANEL_PORT:=}"
+  : "${XUI_WEB_BASE_PATH:=}"
   API="$scheme://127.0.0.1:$XUI_PANEL_PORT/$XUI_WEB_BASE_PATH/panel/api"
+  : "${XUI_API_TOKEN:=}"
   if curl -fsk -m 5 -o /dev/null -H @<(printf 'Authorization: Bearer %s\n' "$XUI_API_TOKEN") "$API/server/getNewUUID" 2>/dev/null; then API_OK=yes; break; fi
 done
 if [[ $API_OK == no && -x /usr/local/x-ui/x-ui ]]; then
@@ -697,10 +806,10 @@ cmd_del() {
 # Открытый SSH-ключ (ssh-ed25519) для проверки подписанных релизов WAGA.
 # Оставьте пустым, если обновления не используются, или впишите свой ключ:
 WAGA_SIGNERS=(
-  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKtGDvOcpjaoITjaSKq2pDwpNtJuql1r+gc5Hf+Z7fY3"
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAAAAAC3NzaC1lZDI1NTE5AAAAIL6jsWEgFSMHuBif6GO/eYR1b5X3rdw7y5dPh3FQV2CV"
 )
-WAGA_SIG_NS="waga-vpn-release"
-WAGA_SIG_ID="releases@waga"
+WAGA_SIG_NS="waga-release"
+WAGA_SIG_ID="waga-release@3x-ui-waga"
 WAGA_MANUAL=/etc/waga/manual-update
 WAGA_UPDATE_LOG=/var/log/waga-update.log
 
@@ -746,28 +855,6 @@ changelog_of() {
 
 # Скачивает релиз $1 в каталог $2 и проверяет: подпись SHA256SUMS нашим ключом, версию
 # внутри подписанного файла и SHA256 каждого файла. Любое несовпадение – отказ.
-fetch_release() { # версия каталог
-  local v=$1 d=$2 raw f sum k
-  ((${#WAGA_SIGNERS[@]})) || { warn "В этой сборке waga нет ключа подписи – проверить обновление нечем."; return 1; }
-  command -v ssh-keygen >/dev/null || { warn "Нет ssh-keygen (пакет openssh-client) – подпись не проверить."; return 1; }
-  raw=$(waga_ref_raw "$v"); rel=$(waga_rel_dl "$v")
-  curl -fsSL --retry 3 -o "$d/SHA256SUMS" "$rel/SHA256SUMS" && curl -fsSL --retry 3 -o "$d/SHA256SUMS.sig" "$rel/SHA256SUMS.sig" \
-    || { warn "Не удалось скачать подпись релиза $v."; return 1; }
-  : >"$d/allowed_signers"
-  for k in "${WAGA_SIGNERS[@]}"; do printf '%s namespaces="%s" %s\n' "$WAGA_SIG_ID" "$WAGA_SIG_NS" "$k" >>"$d/allowed_signers"; done
-  if ! ssh-keygen -Y verify -f "$d/allowed_signers" -I "$WAGA_SIG_ID" -n "$WAGA_SIG_NS" -s "$d/SHA256SUMS.sig" <"$d/SHA256SUMS" >/dev/null 2>&1; then
-    warn "Подпись релиза $v не прошла проверку – ничего не ставлю."
-    return 1
-  fi
-  # Версия записана внутри подписанного файла: старый подписанный релиз под видом нового не пройдёт.
-  grep -qx "# WAGA · Дядя Вова VPN $v" "$d/SHA256SUMS" || { warn "Подписанный релиз не той версии – ничего не ставлю."; return 1; }
-  for f in scripts/waga.sh scripts/waga-sub.py; do
-    sum=$(awk -v f="$f" '$2 == f {print $1}' "$d/SHA256SUMS")
-    [[ $sum =~ ^[0-9a-f]{64}$ ]] || { warn "В подписанном списке нет $f."; return 1; }
-    curl -fsSL --retry 3 -o "$d/${f##*/}" "$raw/$f" || { warn "Не удалось скачать $f."; return 1; }
-    [[ $(sha256sum "$d/${f##*/}" | awk '{print $1}') == "$sum" ]] || { warn "$f не совпал с подписанным SHA256 – ничего не ставлю."; return 1; }
-  done
-}
 
 # Юнит waga-sub: без root (DynamicUser), конфиг и сертификат – через LoadCredential.
 # Сертификат Let's Encrypt на IP продлевается раз в несколько дней, поэтому при отдельном
@@ -5886,7 +5973,11 @@ if [[ -f /etc/x-ui/x-ui.db ]]; then
   if command -v sqlite3 >/dev/null 2>&1; then
     sqlite3 /etc/x-ui/x-ui.db ".backup '$tmp/snap/etc/x-ui/x-ui.db'"
   else
-    cp -a /etc/x-ui/x-ui.db "$tmp/snap/etc/x-ui/x-ui.db"
+    if command -v sqlite3 >/dev/null 2>&1; then
+  sqlite3 /etc/x-ui/x-ui.db ".backup '$tmp/snap/etc/x-ui/x-ui.db'"
+elif command -v python3 >/dev/null 2>&1; then
+  python3 -c "import sqlite3; s=sqlite3.connect('/etc/x-ui/x-ui.db', timeout=10.0); d=sqlite3.connect('$tmp/snap/etc/x-ui/x-ui.db'); s.backup(d); d.close(); s.close()"
+fi
   fi
 fi
 [[ -d /etc/waga ]] && cp -a /etc/waga "$tmp/snap/etc/"
@@ -5898,7 +5989,7 @@ umask 077
 tar -czf "$tmp/payload.tar.gz" -C "$tmp/snap" .
 python3 /usr/local/share/waga/tools/backup_crypto.py encrypt -i "$tmp/payload.tar.gz" -o "$arc" -k "$KEY_FILE"
 python3 /usr/local/share/waga/tools/backup_crypto.py verify -i "$arc" -k "$KEY_FILE"
-curl -fsS -F "chat_id=$TG_CHAT_ID"   -F "caption=🔐 WAGA AES-256-GCM Backup (${host}) · ${stamp}"   -F "document=@$arc"   "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" >/dev/null
+printf 'url = "https://api.telegram.org/bot%s/sendDocument"\n' "$TG_BOT_TOKEN" | curl -fsS --connect-timeout 15 --max-time 120 --config - -F "chat_id=${TG_CHAT_ID}" -F "caption=WAGA Backup $(hostname) $(date -u +%Y-%m-%dT%H:%M:%SZ)" -F "document=@${arc}" | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'
 SCRIPT
       chmod 755 "$bin"
       cat >"$svc" <<EOF
@@ -6062,7 +6153,7 @@ _waga_get_latest_ver() {
     return
   fi
   local ver
-  ver=$(curl -fsSL --max-time 2 "https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/VERSION" 2>/dev/null | tr -d '[:space:]' || true)
+  ver=$(curl -fsSL --max-time 2 "https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/download/VERSION" 2>/dev/null | tr -d '[:space:]' || true)
   [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && echo "$ver" >"$cache" 2>/dev/null
   echo "$ver"
 }
@@ -6264,13 +6355,6 @@ _waga_verify_release_archive() {
 # ==============================================================================
 # v1.5.7: Pure Validators & CLI Helpers (covered by bats)
 # ==============================================================================
-_waga_ver_newer() {
-  local a="${1#v}" b="${2#v}"
-  [[ "$a" == "$b" ]] && return 1
-  local highest
-  highest=$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n1)
-  [[ "$highest" == "$a" ]]
-}
 
 _waga_valid_domain() {
   local d="$1"
@@ -6341,19 +6425,6 @@ _waga_verify_required_files() {
     (cd "$target_dir" && awk 'NR==FNR{req[$0]=1; next} {f=$2; sub(/^\.\//,"",f); if (f in req) print}' \
       <(printf '%s\n' "$@") "$sums_file" | sha256sum -c -)
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 # >>> WAGA_BUNDLED_MODULES_START >>>
 # --- Bundled lib: doctor.sh ---
@@ -6465,7 +6536,7 @@ waga_tg_send() {
   [[ -f "$WAGA_TG_ENV" ]] || return 0
   local TG_BOT_TOKEN="" TG_CHAT_ID=""
   # shellcheck disable=SC1090
-  source "$WAGA_TG_ENV" 2>/dev/null || true
+  [[ -f "$WAGA_TG_ENV" ]] && source "$WAGA_TG_ENV" 2>/dev/null || true
   [[ -n "${TG_BOT_TOKEN:-}" && -n "${TG_CHAT_ID:-}" ]] || return 0
   local host_tag
   host_tag=$(hostname -s 2>/dev/null || echo "waga-node")
@@ -6481,7 +6552,7 @@ waga_tg_setup_menu() {
   local cur_token="" cur_chat=""
   if [[ -f "$WAGA_TG_ENV" ]]; then
     # shellcheck disable=SC1090
-    source "$WAGA_TG_ENV" 2>/dev/null || true
+    [[ -f "$WAGA_TG_ENV" ]] && source "$WAGA_TG_ENV" 2>/dev/null || true
     cur_token="${TG_BOT_TOKEN:-}"
     cur_chat="${TG_CHAT_ID:-}"
   fi
@@ -6734,7 +6805,7 @@ waga_verify_or_rollback() {
 
 # --- Bundled lib: sentinel.sh ---
 # ==============================================================================
-# WAGA Module: 4-Level Sentinel Health Engine & Anti-Loop Self-Healing (v1.6.2)
+# WAGA Module: 4-Level Sentinel Health Engine & Anti-Loop Self-Healing (v1.6.3)
 # ==============================================================================
 
 WAGA_SENTINEL_STATE_DIR="${WAGA_SENTINEL_STATE_DIR:-/var/lib/waga/sentinel}"
@@ -6742,23 +6813,53 @@ WAGA_SUB_NODES_CONF="${WAGA_SUB_NODES_CONF:-/etc/waga/sub-nodes.conf}"
 WAGA_SENTINEL_MAX_RESTARTS="${WAGA_SENTINEL_MAX_RESTARTS:-3}"
 WAGA_SENTINEL_WINDOW_SEC="${WAGA_SENTINEL_WINDOW_SEC:-600}"
 
-_waga_sentinel_check_port() {
-  local port="$1" proto="${2:-tcp}"
-  if [[ "$proto" == "udp" ]]; then
-    ss -H -uln 2>/dev/null | awk '{print $4}' | grep -qE "(:|\])${port}$"
-  else
-    ss -H -tln 2>/dev/null | awk '{print $4}' | grep -qE "(:|\])${port}$"
+_waga_sentinel_valid_endpoint() {
+  local host="$1" port="$2"
+  [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 1
+  (( 10#$port >= 1 && 10#$port <= 65535 )) || return 1
+  [[ ${#host} -ge 1 && ${#host} -le 253 ]] || return 1
+  if [[ "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]]; then
+    return 0
   fi
+  if [[ "$host" =~ ^[0-9A-Fa-f:]+$ && "$host" == *:* ]]; then
+    return 0
+  fi
+  return 1
+}
+
+_waga_sentinel_tcp_connect() {
+  local host="$1" port="$2" timeout_sec="${3:-4}"
+  _waga_sentinel_valid_endpoint "$host" "$port" || return 1
+  local py_bin=""
+  if command -v python3 >/dev/null 2>&1; then
+    py_bin="python3"
+  elif command -v python >/dev/null 2>&1; then
+    py_bin="python"
+  fi
+  if [[ -n "$py_bin" ]]; then
+    "$py_bin" - "$host" "$port" "$timeout_sec" <<'PY'
+import socket, sys
+host = sys.argv[1]
+port = int(sys.argv[2])
+tout = float(sys.argv[3])
+with socket.create_connection((host, port), timeout=tout):
+    pass
+PY
+    return $?
+  fi
+  timeout "$timeout_sec" nc -z -w "$timeout_sec" "$host" "$port" >/dev/null 2>&1
 }
 
 _waga_sentinel_probe_local() {
   local port="$1"
-  timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}" 2>/dev/null
+  _waga_sentinel_tcp_connect "127.0.0.1" "$port" "3"
 }
 
 _waga_sentinel_probe_tls() {
   local host="$1" port="${2:-443}" sni="${3:-$1}"
-  command -v openssl >/dev/null 2>&1 || return 0
+  _waga_sentinel_valid_endpoint "$host" "$port" || return 1
+  _waga_sentinel_valid_endpoint "$sni" "443" || return 1
+  command -v openssl >/dev/null 2>&1 || return 1
   timeout 4 openssl s_client -connect "${host}:${port}" -servername "${sni}" </dev/null >/dev/null 2>&1
 }
 
@@ -6772,7 +6873,7 @@ _waga_sentinel_can_restart() {
   now=$(date +%s)
   cutoff=$((now - window_sec))
   touch "$stamp_file"
-  awk -v cutoff="$cutoff" '$1 >= cutoff' "$stamp_file" >"${stamp_file}.tmp" && mv "${stamp_file}.tmp" "$stamp_file"
+  awk -v cutoff="$cutoff" '$1 >= cutoff' "$stamp_file" >"${stamp_file}.tmp.$$" && mv -f "${stamp_file}.tmp.$$" "$stamp_file"
   count=$(wc -l <"$stamp_file" | tr -d ' ')
   if (( count >= max_restarts )); then
     return 1
@@ -6784,18 +6885,31 @@ _waga_sentinel_can_restart() {
 _waga_sentinel_update_sub_nodes() {
   mkdir -p "$WAGA_SENTINEL_STATE_DIR"
   local dead_file="${WAGA_SENTINEL_STATE_DIR}/dead_nodes.list"
-  : >"$dead_file"
-  [[ -f "$WAGA_SUB_NODES_CONF" ]] || return 0
+  local tmp_dead="${dead_file}.tmp.$$"
+  : >"$tmp_dead"
+  if [[ ! -f "$WAGA_SUB_NODES_CONF" ]]; then
+    mv -f "$tmp_dead" "$dead_file"
+    return 0
+  fi
   local host port label
   while IFS='|' read -r host port label || [[ -n "${host:-}" ]]; do
-    host="${host//$''/}"
-    port="${port//$''/}"
+    host="${host//$'\r'/}"
+    port="${port//$'\r'/}"
+    host="${host#"${host%%[![:space:]]*}"}"
+    host="${host%"${host##*[![:space:]]}"}"
+    port="${port#"${port%%[![:space:]]*}"}"
+    port="${port%"${port##*[![:space:]]}"}"
     [[ -z "$host" || "$host" == \#* ]] && continue
     port="${port:-443}"
-    if ! timeout 4 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null; then
-      echo "$host" >>"$dead_file"
+    if ! _waga_sentinel_valid_endpoint "$host" "$port"; then
+      echo "invalid_node_entry" >>"$tmp_dead"
+      continue
+    fi
+    if ! _waga_sentinel_tcp_connect "$host" "$port" "4"; then
+      echo "$host" >>"$tmp_dead"
     fi
   done <"$WAGA_SUB_NODES_CONF"
+  mv -f "$tmp_dead" "$dead_file"
 }
 
 _waga_sentinel_check_integrity() {
@@ -6805,25 +6919,51 @@ _waga_sentinel_check_integrity() {
       echo "nginx_config_invalid"
       ok=0
     fi
+  elif [[ "${WAGA_SENTINEL_REQUIRE_NGINX:-0}" == "1" ]]; then
+    echo "nginx_check_unavailable"
+    ok=0
   fi
-  if command -v sqlite3 >/dev/null 2>&1 && [[ -f /etc/x-ui/x-ui.db ]]; then
-    local qcheck
-    qcheck=$(sqlite3 -cmd ".timeout 2000" /etc/x-ui/x-ui.db "PRAGMA quick_check;" 2>/dev/null | head -n1 || echo "err")
-    if [[ "$qcheck" != "ok" ]]; then
-      echo "xui_db_corrupt"
+
+  if [[ -f /etc/x-ui/x-ui.db ]]; then
+    if command -v sqlite3 >/dev/null 2>&1; then
+      local qcheck
+      qcheck=$(sqlite3 -cmd ".timeout 2000" /etc/x-ui/x-ui.db "PRAGMA quick_check;" 2>/dev/null | head -n1 || echo "err")
+      if [[ "$qcheck" != "ok" ]]; then
+        echo "xui_db_corrupt"
+        ok=0
+      fi
+    elif command -v python3 >/dev/null 2>&1; then
+      if ! python3 -c "import sqlite3,sys; c=sqlite3.connect('/etc/x-ui/x-ui.db',timeout=2.0); r=c.execute('PRAGMA quick_check;').fetchone(); sys.exit(0 if r and r[0]=='ok' else 1)" 2>/dev/null; then
+        echo "xui_db_corrupt"
+        ok=0
+      fi
+    else
+      echo "xui_db_check_unavailable"
       ok=0
     fi
+  elif [[ "${WAGA_SENTINEL_REQUIRE_DB:-0}" == "1" ]]; then
+    echo "xui_db_missing"
+    ok=0
   fi
   (( ok == 1 ))
 }
 
 _waga_sentinel_heal_unit() {
   local unit="$1"
-  if _waga_sentinel_can_restart "$unit"; then
-    systemctl restart "$unit" 2>/dev/null || true
-    return 0
+  if ! _waga_sentinel_can_restart "$unit"; then
+    return 2
   fi
-  return 1
+  if ! systemctl restart "$unit" >/dev/null 2>&1; then
+    return 1
+  fi
+  sleep 1
+  if ! systemctl is-active --quiet "$unit" 2>/dev/null; then
+    return 1
+  fi
+  if [[ "$unit" == "x-ui" ]]; then
+    pgrep -f '[x]ray' >/dev/null 2>&1 || return 1
+  fi
+  return 0
 }
 
 waga_sentinel_run() {
@@ -6837,8 +6977,12 @@ waga_sentinel_run() {
     exec 9>"$lock_file"
     if ! flock -n 9; then
       exec 9>&-
-      echo "Sentinel уже выполняется"
-      return 0
+      if [[ "$mode" == "--json" ]]; then
+        printf '{"ok":false,"status":"BUSY","issues":"sentinel_busy"}\n'
+      else
+        echo "BUSY: Sentinel уже выполняется"
+      fi
+      return 75
     fi
     trap 'exec 9>&- 2>/dev/null || true' RETURN
   fi
@@ -6846,7 +6990,7 @@ waga_sentinel_run() {
   local issues=()
   local healed=()
   local blocked=()
-  local l1_ok=1 l2_ok=1 l3_ok=1 l4_ok=1
+  local l1_ok=1 l2_tcp_ok=1 l2_udp_ok=1 l3_ok=1 l4_ok=1
   local xui_proc=0 xray_proc=0 nginx_proc=0 sub_proc=0
   local need_nginx=0 need_sub=0
 
@@ -6873,39 +7017,51 @@ waga_sentinel_run() {
   if (( need_nginx == 1 && nginx_proc == 0 )); then issues+=("nginx_down"); l1_ok=0; fi
   if (( need_sub == 1 && sub_proc == 0 )); then issues+=("waga-sub_down"); l1_ok=0; fi
 
-  # --- Level 2: Local Socket & Loopback Port Probes (pipefail-safe) ---
+  # --- Level 2: Separate TCP & UDP Socket Diagnostics ---
   if (( xray_proc == 1 )); then
-    local listen_ports
-    listen_ports=$({ ss -H -tlnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
-    if [[ -z "$listen_ports" ]]; then
-      issues+=("xray_no_ports")
-      l2_ok=0
+    local tcp_ports udp_ports
+    tcp_ports=$({ ss -H -tlnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
+    udp_ports=$({ ss -H -ulnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
+    if [[ -z "$tcp_ports" ]]; then
+      issues+=("xray_no_tcp_ports")
+      l2_tcp_ok=0
     else
       local p
-      for p in $listen_ports; do
+      for p in $tcp_ports; do
         if ! _waga_sentinel_probe_local "$p"; then
-          issues+=("xray_port_${p}_unresponsive")
-          l2_ok=0
+          issues+=("xray_tcp_port_${p}_unresponsive")
+          l2_tcp_ok=0
         fi
       done
+    fi
+    if [[ "${WAGA_SENTINEL_REQUIRE_UDP:-0}" == "1" && -z "$udp_ports" ]]; then
+      issues+=("xray_no_udp_ports")
+      l2_udp_ok=0
     fi
   fi
 
   if (( sub_proc == 1 )); then
     local sub_port="${WAGA_SUB_PORT:-8843}"
     if ! _waga_sentinel_probe_local "$sub_port"; then
-      issues+=("waga-sub_port_${sub_port}_unresponsive")
-      l2_ok=0
+      issues+=("waga-sub_tcp_port_${sub_port}_unresponsive")
+      l2_tcp_ok=0
     fi
   fi
 
-  # --- Level 3: External Nodes & Optional TLS/SNI Probe ---
+  local l2_ok=1
+  (( l2_tcp_ok == 1 && l2_udp_ok == 1 )) || l2_ok=0
+
+  # --- Level 3: External Nodes & Fail-Closed TLS/SNI Probe ---
   _waga_sentinel_update_sub_nodes
   if [[ -s "${WAGA_SENTINEL_STATE_DIR}/dead_nodes.list" ]]; then
     l3_ok=0
+    issues+=("l3_external_nodes_degraded")
   fi
-  if [[ "${WAGA_SENTINEL_TLS_CHECK:-0}" == "1" && -n "${WAGA_TLS_PROBE_HOST:-}" ]]; then
-    if ! _waga_sentinel_probe_tls "${WAGA_TLS_PROBE_HOST}" "${WAGA_TLS_PROBE_PORT:-443}" "${WAGA_TLS_PROBE_SNI:-$WAGA_TLS_PROBE_HOST}"; then
+  if [[ "${WAGA_SENTINEL_TLS_CHECK:-0}" == "1" || "${WAGA_SENTINEL_REQUIRE_TLS:-0}" == "1" ]]; then
+    if [[ -z "${WAGA_TLS_PROBE_HOST:-}" ]]; then
+      issues+=("external_tls_probe_unconfigured")
+      l3_ok=0
+    elif ! _waga_sentinel_probe_tls "${WAGA_TLS_PROBE_HOST}" "${WAGA_TLS_PROBE_PORT:-443}" "${WAGA_TLS_PROBE_SNI:-$WAGA_TLS_PROBE_HOST}"; then
       issues+=("external_tls_handshake_failed")
       l3_ok=0
     fi
@@ -6921,12 +7077,22 @@ waga_sentinel_run() {
     done
   fi
 
-  if [[ "$mode" == "--json" ]]; then
-    printf '{"ok":%s,"L1_procs":%d,"L2_ports":%d,"L3_external":%d,"L4_integrity":%d,"xui":%d,"xray":%d,"nginx":%d,"waga_sub":%d,"issues":"%s"}\n'       "$([[ ${#issues[@]} -eq 0 ]] && echo true || echo false)"       "$l1_ok" "$l2_ok" "$l3_ok" "$l4_ok"       "$xui_proc" "$xray_proc" "$nginx_proc" "$sub_proc"       "${issues[*]:-none}"
-    return 0
+  local is_ok=0
+  if (( ${#issues[@]} == 0 && l1_ok == 1 && l2_ok == 1 && l3_ok == 1 && l4_ok == 1 )); then
+    is_ok=1
   fi
 
-  if (( ${#issues[@]} == 0 )); then
+  if [[ "$mode" == "--json" ]]; then
+    printf '{"ok":%s,"status":"%s","L1_procs":%d,"L2_ports":%d,"L2_tcp":%d,"L2_udp":%d,"L3_external":%d,"L4_integrity":%d,"xui":%d,"xray":%d,"nginx":%d,"waga_sub":%d,"issues":"%s"}\n' \
+      "$([[ $is_ok -eq 1 ]] && echo true || echo false)" \
+      "$([[ $is_ok -eq 1 ]] && echo HEALTHY || echo DEGRADED)" \
+      "$l1_ok" "$l2_ok" "$l2_tcp_ok" "$l2_udp_ok" "$l3_ok" "$l4_ok" \
+      "$xui_proc" "$xray_proc" "$nginx_proc" "$sub_proc" \
+      "${issues[*]:-none}"
+    [[ $is_ok -eq 1 ]] && return 0 || return 1
+  fi
+
+  if (( is_ok == 1 )); then
     echo "✓ Sentinel (4-Level): все службы, порты и конфигурации работают штатно."
     return 0
   fi
@@ -6934,33 +7100,42 @@ waga_sentinel_run() {
   echo "! Sentinel обнаружил проблемы: ${issues[*]}"
   if [[ "$mode" == "heal" ]]; then
     local issue_str=" ${issues[*]} "
+    local rc=0
 
     if [[ "$issue_str" == *" xui_db_corrupt "* ]]; then
       blocked+=("x-ui:db_corrupt")
-    elif [[ "$issue_str" == *" x-ui_down "* || "$issue_str" == *" xray_down "* || "$issue_str" == *" xray_no_ports "* || "$issue_str" == *" xray_port_"* ]]; then
-      if _waga_sentinel_heal_unit "x-ui"; then
+    elif [[ "$issue_str" == *" x-ui_down "* || "$issue_str" == *" xray_down "* || "$issue_str" == *" xray_no_tcp_ports "* || "$issue_str" == *" xray_tcp_port_"* ]]; then
+      rc=0; _waga_sentinel_heal_unit "x-ui" || rc=$?
+      if (( rc == 0 )); then
         healed+=("x-ui")
-        sleep 2
+      elif (( rc == 2 )); then
+        blocked+=("x-ui:rate_limited")
       else
-        blocked+=("x-ui")
+        blocked+=("x-ui:restart_failed")
       fi
     fi
 
     if [[ "$issue_str" == *" nginx_config_invalid "* ]]; then
       blocked+=("nginx:config_invalid")
     elif [[ "$issue_str" == *" nginx_down "* ]]; then
-      if _waga_sentinel_heal_unit "nginx"; then
+      rc=0; _waga_sentinel_heal_unit "nginx" || rc=$?
+      if (( rc == 0 )); then
         healed+=("nginx")
+      elif (( rc == 2 )); then
+        blocked+=("nginx:rate_limited")
       else
-        blocked+=("nginx")
+        blocked+=("nginx:restart_failed")
       fi
     fi
 
-    if [[ "$issue_str" == *" waga-sub_down "* || "$issue_str" == *" waga-sub_port_"* ]]; then
-      if _waga_sentinel_heal_unit "waga-sub"; then
+    if [[ "$issue_str" == *" waga-sub_down "* || "$issue_str" == *" waga-sub_tcp_port_"* ]]; then
+      rc=0; _waga_sentinel_heal_unit "waga-sub" || rc=$?
+      if (( rc == 0 )); then
         healed+=("waga-sub")
+      elif (( rc == 2 )); then
+        blocked+=("waga-sub:rate_limited")
       else
-        blocked+=("waga-sub")
+        blocked+=("waga-sub:restart_failed")
       fi
     fi
 
@@ -6969,9 +7144,9 @@ waga_sentinel_run() {
     fi
 
     if (( ${#blocked[@]} > 0 )); then
-      echo "✗ Sentinel заблокировал авторестарт (анти-луп или ошибка целостности): ${blocked[*]}" >&2
+      echo "✗ Sentinel заблокировал или не смог завершить восстановление: ${blocked[*]}" >&2
       if declare -F waga_tg_send >/dev/null 2>&1; then
-        waga_tg_send "🚨 Sentinel: автоперезапуск заблокирован (${blocked[*]})! Проблемы: ${issues[*]}"
+        waga_tg_send "🚨 Sentinel: сбой восстановления (${blocked[*]})! Проблемы: ${issues[*]}"
       fi
       return 1
     fi
@@ -7068,7 +7243,7 @@ PY
   local sub_base=""
   if [[ -f /etc/waga/waga.env ]]; then
     # shellcheck disable=SC1091
-    source /etc/waga/waga.env 2>/dev/null || true
+    [[ -f /etc/waga/waga.env ]] && source /etc/waga/waga.env 2>/dev/null || true
     sub_base="${SUB_BASE:-}"
   fi
 
@@ -7266,7 +7441,7 @@ waga_tg_setup_menu() {
 # ==============================================================================
 
 # Pinned OpenSSH Ed25519 public key(s) for verifying SHA256SUMS.sig
-WAGA_PINNED_SIGNERS_DEFAULT='waga-release@3x-ui-waga ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIkTEyhu1783GyWx++i4Fh3/lppN4b7GtAOLEV3JdM1M'
+WAGA_PINNED_SIGNERS_DEFAULT='waga-release@3x-ui-waga ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6jsWEgFSMHuBif6GO/eYR1b5X3rdw7y5dPh3FQV2CV'
 
 WAGA_MANDATORY_RELEASE_FILES=(
   "VERSION"
@@ -7371,25 +7546,6 @@ waga_verify_release_bundle() {
   return 0
 }
 
-waga_download_verified_release() {
-  # Args: <base_raw_or_release_url> <out_stage_dir> [current_version] [allow_downgrade]
-  local base_url="${1%/}"
-  local stage_dir="$2"
-  local current_ver="${3:-}"
-  local allow_downgrade="${4:-0}"
-
-  mkdir -p "${stage_dir}/scripts" "${stage_dir}/tools" "${stage_dir}/data"
-  curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/SHA256SUMS" -o "${stage_dir}/SHA256SUMS" || return 1
-  curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/SHA256SUMS.sig" -o "${stage_dir}/SHA256SUMS.sig" || return 1
-
-  local rel asset_name
-  for rel in "${WAGA_MANDATORY_RELEASE_FILES[@]}"; do
-    asset_name=$(basename "$rel")
-    curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/${asset_name}" -o "${stage_dir}/${rel}" || return 1
-  done
-
-  waga_verify_release_bundle "$stage_dir" "$current_ver" "$allow_downgrade"
-}
 
 # Поддержка нескольких публичных ключей Ed25519 для бесшовной плановой ротации
 WAGA_PINNED_SIGNERS_LIST="${WAGA_PINNED_SIGNERS:-$WAGA_PINNED_SIGNERS_DEFAULT}"

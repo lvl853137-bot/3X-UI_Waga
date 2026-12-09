@@ -9,7 +9,7 @@ waga_tg_send() {
   [[ -f "$WAGA_TG_ENV" ]] || return 0
   local TG_BOT_TOKEN="" TG_CHAT_ID=""
   # shellcheck disable=SC1090
-  source "$WAGA_TG_ENV" 2>/dev/null || true
+  [[ -f "$WAGA_TG_ENV" ]] && source "$WAGA_TG_ENV" 2>/dev/null || true
   [[ -n "${TG_BOT_TOKEN:-}" && -n "${TG_CHAT_ID:-}" ]] || return 0
   local host_tag
   host_tag=$(hostname -s 2>/dev/null || echo "waga-node")
@@ -25,7 +25,7 @@ waga_tg_setup_menu() {
   local cur_token="" cur_chat=""
   if [[ -f "$WAGA_TG_ENV" ]]; then
     # shellcheck disable=SC1090
-    source "$WAGA_TG_ENV" 2>/dev/null || true
+    [[ -f "$WAGA_TG_ENV" ]] && source "$WAGA_TG_ENV" 2>/dev/null || true
     cur_token="${TG_BOT_TOKEN:-}"
     cur_chat="${TG_CHAT_ID:-}"
   fi

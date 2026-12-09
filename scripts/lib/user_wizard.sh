@@ -86,7 +86,7 @@ PY
   local sub_base=""
   if [[ -f /etc/waga/waga.env ]]; then
     # shellcheck disable=SC1091
-    source /etc/waga/waga.env 2>/dev/null || true
+    [[ -f /etc/waga/waga.env ]] && source /etc/waga/waga.env 2>/dev/null || true
     sub_base="${SUB_BASE:-}"
   fi
 
