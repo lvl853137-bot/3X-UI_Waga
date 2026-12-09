@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.5.0"
+WAGA_VERSION="1.5.1"
 WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 # Файлы новой версии берём из её тега, а не из меняющейся ветки main.
 waga_rel_dl() { echo "https://github.com/lvl853137-bot/3X-UI_Waga/releases/download/v$1"; }
@@ -5884,5 +5884,321 @@ print(f"Обновлено XHTTP-инбаундов: {cnt} (xPaddingBytes={pad},
 PY
   systemctl restart x-ui
   say "Пресет XHTTP '$mode' применён (x-ui перезапущен)."
+}
+
+
+# ==============================================================================
+# v1.5.1: Adaptive TUI Dashboard, Single-Key Input, Status Line & Completion
+# ==============================================================================
+
+_waga_is_tty() { [[ -t 1 ]]; }
+_waga_use_color() { _waga_is_tty && [[ -z "${NO_COLOR:-}" ]]; }
+_waga_use_ascii() {
+  [[ "${WAGA_ASCII:-0}" == "1" ]] && return 0
+  ! _waga_is_tty && return 0
+  case "${TERM:-}" in
+    ""|dumb|linux|vt100|vt220) return 0 ;;
+  esac
+  return 1
+}
+
+_waga_cols() {
+  local c=80
+  if _waga_is_tty; then
+    c=$(tput cols 2>/dev/null || echo "${COLUMNS:-80}")
+  fi
+  [[ "$c" =~ ^[0-9]+$ ]] || c=80
+  (( c < 60 )) && c=60
+  (( c > 100 )) && c=100
+  echo "$c"
+}
+
+_waga_rows() {
+  local r=24
+  if _waga_is_tty; then
+    r=$(tput lines 2>/dev/null || echo "${LINES:-24}")
+  fi
+  [[ "$r" =~ ^[0-9]+$ ]] || r=24
+  echo "$r"
+}
+
+_waga_hr() {
+  local w
+  w=$(_waga_cols)
+  local ch="─"
+  _waga_use_ascii && ch="-"
+  printf ' '
+  printf '%*s\n' "$((w - 2))" '' | tr ' ' "$ch"
+}
+
+_waga_box_line() {
+  local text="$1"
+  local w
+  w=$(_waga_cols)
+  local inner=$((w - 4))
+  local v="│"
+  _waga_use_ascii && v="|"
+  local clean
+  clean=$(printf '%b' "$text" | sed -E 's/\x1B\[[0-9;]*[mK]//g')
+  local len=${#clean}
+  local pad=$((inner - len))
+  (( pad < 0 )) && pad=0
+  printf ' %s %b%*s %s\n' "$v" "$text" "$pad" '' "$v"
+}
+
+_waga_box_top() {
+  local w
+  w=$(_waga_cols)
+  local tl="┌" tr="┐" h="─"
+  if _waga_use_ascii; then tl="+"; tr="+"; h="-"; fi
+  printf ' %s' "$tl"
+  printf '%*s' "$((w - 4))" '' | tr ' ' "$h"
+  printf '%s\n' "$tr"
+}
+
+_waga_box_bot() {
+  local w
+  w=$(_waga_cols)
+  local bl="└" br="┘" h="─"
+  if _waga_use_ascii; then bl="+"; br="+"; h="-"; fi
+  printf ' %s' "$bl"
+  printf '%*s' "$((w - 4))" '' | tr ' ' "$h"
+  printf '%s\n' "$br"
+}
+
+_waga_get_latest_ver() {
+  local cache="/tmp/.waga_latest_ver"
+  if [[ -f "$cache" ]] && [[ $(($(date +%s) - $(stat -c %Y "$cache" 2>/dev/null || echo 0))) -lt 1800 ]]; then
+    cat "$cache" 2>/dev/null
+    return
+  fi
+  local ver
+  ver=$(curl -fsSL --max-time 2 "https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/VERSION" 2>/dev/null | tr -d '[:space:]' || true)
+  [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && echo "$ver" >"$cache" 2>/dev/null
+  echo "$ver"
+}
+
+_waga_collect_status() {
+  local xui_ok=0
+  systemctl is-active --quiet x-ui 2>/dev/null && xui_ok=1
+
+  local xray_ver="${XRAY_PIN:-v26.11.9}"
+  if [[ -x /usr/local/x-ui/bin/xray-linux-amd64 ]]; then
+    local xv
+    xv=$(/usr/local/x-ui/bin/xray-linux-amd64 version 2>/dev/null | awk 'NR==1{print $2}')
+    [[ -n "$xv" ]] && xray_ver="v${xv#v}"
+  fi
+
+  local online_cnt=0
+  if command -v ss >/dev/null 2>&1; then
+    online_cnt=$(ss -tn state established '( sport = :443 or sport = :8443 )' 2>/dev/null | awk 'NR>1{print $5}' | cut -d: -f1 | sort -u | wc -l | tr -d ' ')
+  fi
+
+  local cert_days="—"
+  local crt
+  crt=$(find /etc/letsencrypt/live /root/cert -name 'fullchain.pem' 2>/dev/null | head -n1 || true)
+  if [[ -n "$crt" ]] && command -v openssl >/dev/null 2>&1; then
+    local end_dt end_ts now_ts
+    end_dt=$(openssl x509 -enddate -noout -in "$crt" 2>/dev/null | cut -d= -f2 || true)
+    if [[ -n "$end_dt" ]]; then
+      end_ts=$(date -d "$end_dt" +%s 2>/dev/null || echo 0)
+      now_ts=$(date +%s)
+      (( end_ts > 0 )) && cert_days=$(( (end_ts - now_ts) / 86400 ))
+    fi
+  fi
+
+  local cpu_pct=0
+  cpu_pct=$(awk '/^cpu /{u=$2+$4; t=$2+$4+$5; if(t>0) printf "%.0f", u*100/t}' /proc/stat 2>/dev/null || echo 0)
+
+  local ram_pct=0
+  ram_pct=$(free 2>/dev/null | awk '/Mem:/{if($2>0) printf "%.0f", $3*100/$2}' || echo 0)
+
+  local disk_pct=0
+  disk_pct=$(df -P / 2>/dev/null | awk 'NR==2{gsub(/%/,"",$5); print $5}' || echo 0)
+
+  local up_days=0
+  up_days=$(awk '{printf "%.0f", $1/86400}' /proc/uptime 2>/dev/null || echo 0)
+
+  echo "${xui_ok}|${xray_ver}|${online_cnt}|${cert_days}|${cpu_pct}|${ram_pct}|${disk_pct}|${up_days}"
+}
+
+waga_status() { # [--oneline|--json]
+  local mode="${1:-full}"
+  local raw
+  raw=$(_waga_collect_status)
+  IFS='|' read -r xui_ok xray_ver online_cnt cert_days cpu_pct ram_pct disk_pct up_days <<<"$raw"
+
+  local c_reset="" c_green="" c_red="" c_yellow=""
+  if _waga_use_color; then
+    c_reset="\033[0m"; c_green="\033[32m"; c_red="\033[31m"; c_yellow="\033[33m"
+  fi
+
+  local dot="●"
+  _waga_use_ascii && dot="*"
+
+  local st_txt="${c_green}${dot} работает${c_reset}"
+  (( xui_ok == 0 )) && st_txt="${c_red}${dot} остановлен${c_reset}"
+
+  local cert_txt="${cert_days} дн."
+  if [[ "$cert_days" =~ ^-?[0-9]+$ ]]; then
+    if (( cert_days < 14 )); then
+      cert_txt="${c_red}${cert_days} дн.${c_reset}"
+    elif (( cert_days < 30 )); then
+      cert_txt="${c_yellow}${cert_days} дн.${c_reset}"
+    fi
+  fi
+
+  local disk_txt="${disk_pct}%"
+  if [[ "$disk_pct" =~ ^[0-9]+$ ]] && (( disk_pct >= 90 )); then
+    disk_txt="${c_red}${disk_pct}%${c_reset}"
+  fi
+
+  if [[ "$mode" == "--json" ]]; then
+    printf '{"xui_active":%s,"xray":"%s","online":%s,"cert_days":"%s","cpu_pct":%s,"ram_pct":%s,"disk_pct":%s,"uptime_days":%s}\n' \
+      "$xui_ok" "$xray_ver" "$online_cnt" "$cert_days" "$cpu_pct" "$ram_pct" "$disk_pct" "$up_days"
+    return
+  fi
+
+  if [[ "$mode" == "--oneline" ]]; then
+    printf ' x-ui %b · Xray %s · онлайн: %s · сертификат: %b · CPU %s%% · диск %b\n' \
+      "$st_txt" "$xray_ver" "$online_cnt" "$cert_txt" "$cpu_pct" "$disk_txt"
+    return
+  fi
+
+  printf ' x-ui %b   Xray %s   онлайн %s   сертификат %b\n' "$st_txt" "$xray_ver" "$online_cnt" "$cert_txt"
+  printf ' CPU %s%%   RAM %s%%   диск %b   uptime %s д.\n' "$cpu_pct" "$ram_pct" "$disk_txt" "$up_days"
+}
+
+waga_completion() {
+  local shell="${1:-bash}"
+  if [[ "$shell" == "bash" ]]; then
+    cat <<'COMP'
+_waga_complete() {
+  local cur prev
+  COMPREPLY=()
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev="${COMP_WORDS[COMP_CWORD-1]}"
+  local top="status update check fix net sec speed res online backup uninstall completion help"
+  local net_cmds="gemini awg happ xhttp-preset"
+  local sec_cmds="fail2ban sysctl updates domain 2fa tunnel smtp sni-auto ip-check cascade cascade-watch tg-backup"
+  if [[ $COMP_CWORD -eq 1 ]]; then
+    COMPREPLY=( $(compgen -W "$top" -- "$cur") )
+  elif [[ "$prev" == "net" ]]; then
+    COMPREPLY=( $(compgen -W "$net_cmds" -- "$cur") )
+  elif [[ "$prev" == "sec" ]]; then
+    COMPREPLY=( $(compgen -W "$sec_cmds" -- "$cur") )
+  elif [[ "$prev" == "cascade" ]]; then
+    COMPREPLY=( $(compgen -W "add del list bind" -- "$cur") )
+  elif [[ "$prev" == "cascade-watch" ]]; then
+    COMPREPLY=( $(compgen -W "on off status" -- "$cur") )
+  elif [[ "$prev" == "tg-backup" ]]; then
+    COMPREPLY=( $(compgen -W "on now off" -- "$cur") )
+  elif [[ "$prev" == "xhttp-preset" ]]; then
+    COMPREPLY=( $(compgen -W "mobile home stealth" -- "$cur") )
+  fi
+}
+complete -F _waga_complete waga
+COMP
+  fi
+}
+
+_waga_read_key() {
+  local k1="" k2=""
+  if ! _waga_is_tty; then
+    read -r k1 || return 1
+    echo "$k1"
+    return 0
+  fi
+  IFS= read -rsn1 k1 || return 1
+  case "$k1" in
+    ""|$'\n'|$'\r') echo ""; return 0 ;;
+    q|Q|"?") echo "${k1,,}"; return 0 ;;
+    1)
+      if IFS= read -rsn1 -t 0.35 k2; then
+        [[ "$k2" =~ ^[0-9]$ ]] && { echo "1${k2}"; return 0; }
+      fi
+      echo "1"
+      return 0
+      ;;
+    *)
+      echo "$k1"
+      return 0
+      ;;
+  esac
+}
+
+_waga_confirm_word() {
+  local word="$1" prompt="$2"
+  local ans=""
+  printf '\n %s (введите %s для подтверждения): ' "$prompt" "$word"
+  read -r ans
+  [[ "$ans" == "$word" ]]
+}
+
+_waga_render_main_menu() {
+  local show_banner="${1:-1}"
+  local cur_ver="${WAGA_VERSION:-1.5.1}"
+  local latest_ver
+  latest_ver=$(_waga_get_latest_ver)
+
+  local c_reset="" c_bold="" c_dim="" c_cyan="" c_green="" c_yellow="" c_red=""
+  if _waga_use_color; then
+    c_reset="\033[0m"; c_bold="\033[1m"; c_dim="\033[90m"
+    c_cyan="\033[36m"; c_green="\033[32m"; c_yellow="\033[33m"; c_red="\033[31m"
+  fi
+
+  _waga_is_tty && clear
+
+  local rows
+  rows=$(_waga_rows)
+  if [[ "$show_banner" == "1" && "${WAGA_BANNER:-1}" != "0" ]] && (( rows >= 35 )) && _waga_is_tty; then
+    printf '%b' "$c_cyan"
+    cat <<'BANNER'
+  ██╗    ██╗ █████╗  ██████╗  █████╗
+  ██║    ██║██╔══██╗██╔════╝ ██╔══██╗
+  ██║ █╗ ██║███████║██║  ███╗███████║
+  ██║███╗██║██╔══██║██║   ██║██╔══██║
+  ╚███╔███╔╝██║  ██║╚██████╔╝██║  ██║
+   ╚══╝╚══╝ ╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═╝
+BANNER
+    printf '%b' "$c_reset"
+  fi
+
+  local upd_badge=""
+  local upd_item_hint="${c_dim}проверка актуальной версии${c_reset}"
+  if [[ -n "$latest_ver" && "$latest_ver" != "$cur_ver" ]]; then
+    upd_badge="   ${c_yellow}↑ доступна ${latest_ver}${c_reset}"
+    upd_item_hint="${c_yellow}↑ ${latest_ver} доступна${c_reset}"
+  fi
+
+  _waga_box_top
+  _waga_box_line "${c_bold}WAGA · Дядя Вова VPN v${cur_ver}${c_reset}${upd_badge}"
+  _waga_box_bot
+  waga_status
+  _waga_hr
+
+  local auto_st="выкл"
+  systemctl is-active --quiet waga-auto-update.timer 2>/dev/null && auto_st="${c_green}вкл${c_reset}"
+
+  printf '\n  %bУПРАВЛЕНИЕ%b\n' "$c_bold" "$c_reset"
+  printf '  %2s  %-22s %b%s%b\n' "1" "Пользователи" "$c_dim" "добавить, ссылки, лимиты, импорт БД" "$c_reset"
+  printf '  %2s  %-22s %b%s%b\n' "2" "Протоколы" "$c_dim" "порты, SNI, Gemini, WARP, XHTTP" "$c_reset"
+  printf '  %2s  %-22s %b%s%b\n' "3" "Мониторинг" "$c_dim" "тест скорости, ресурсы, онлайн" "$c_reset"
+  printf '  %2s  %-22s %b%s%b\n' "4" "Защита" "$c_dim" "Fail2ban, BBR, 2FA, каскад, бэкап TG" "$c_reset"
+
+  printf '\n  %bОБСЛУЖИВАНИЕ%b\n' "$c_bold" "$c_reset"
+  printf '  %2s  %-22s %b\n' "5" "Обновить waga" "$upd_item_hint"
+  printf '  %2s  %-22s %b%s%b\n' "6" "Обновить 3X-UI" "$c_dim" "проверенная версия с сохранением" "$c_reset"
+  printf '  %2s  %-22s %b\n' "7" "Автообновление" "$auto_st"
+  printf '  %2s  %-22s %b%s%b\n' "8" "Резервная копия" "$c_dim" "архив базы, ключей и настроек" "$c_reset"
+  printf '  %2s  %-22s\n' "9" "Версии компонентов"
+
+  printf '\n  %bСИСТЕМА%b\n' "$c_bold" "$c_reset"
+  printf '  %2s  %-22s %b%s%b\n' "10" "Меню x-ui" "$c_dim" "оригинальное консольное меню" "$c_reset"
+  printf '  %b%2s  %-22s ⚠ полная очистка с бэкапом%b\n' "$c_red" "11" "Удалить WAGA" "$c_reset"
+  printf '  %2s  %-22s\n\n' "0" "Выход"
+
+  _waga_hr
+  printf ' %bГлавное%b  ·  Пункт [0-11]  ·  ? справка  ·  q выход\n' "$c_dim" "$c_reset"
 }
 
