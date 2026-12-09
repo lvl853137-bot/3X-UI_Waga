@@ -3,7 +3,7 @@
 <!-- Обложка проекта -->
 <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/banner.webp" alt="WAGA · Дядя Вова VPN Banner" width="900" style="border-radius: 12px;" />
 
-# 🚀 WAGA · Дядя Вова VPN `v1.4.0`
+# 🚀 WAGA · Дядя Вова VPN `v1.4.1`
 
 [![Core](https://img.shields.io/badge/Xray-v26.6.27-00B4D8?style=for-the-badge&logo=go&logoColor=white)](https://github.com/XTLS/Xray-core)
 [![Panel](https://img.shields.io/badge/3X--UI-v3.9.0-7B2CBF?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/Morytyann/3X-UI)
