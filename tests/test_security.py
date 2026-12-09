@@ -65,4 +65,130 @@ def test_waga_sub_read_limited():
     with pytest.raises(ns["WagaUpstreamTooLargeError"]):
         ns["waga_read_limited"](big_stream_resp, max_bytes=2048)
 
-    assert ns["waga_sanitize_hwid"]("abc-123_XYZ\r\nEvil: 1") == "abc-123_XYZEvil1"
+    sanitized_hwid = ns["waga_sanitize_hwid"]("abc-123_XYZ\r\nEvil: 1")
+    assert sanitized_hwid == "abc-123_XYZEvil:1"
+    assert "\r" not in sanitized_hwid and "\n" not in sanitized_hwid
+
+def test_patch0012_geo_and_http_error_bounds():
+    import io
+    import urllib.error
+
+    sub_path = ROOT / "scripts" / "waga-sub.py"
+    ns = {}
+    code = sub_path.read_text(encoding="utf-8")
+    marker = "# === WAGA v1.5.3 SECURITY & RESOURCE HARDENING ==="
+    exec(code[code.index(marker):], ns)
+
+    # 1. Недоверенный хост для GeoIP/GeoSite должен блокироваться WagaSecurityError
+    with pytest.raises(ns["WagaSecurityError"]):
+        ns["_waga_fetch_geo_asset"]("geoip", "https://evil.example.com/geoip.dat")
+
+    # 2. Чтение тела HTTPError должно ограничиваться MAX_HTTP_ERROR_BYTES
+    huge_err = urllib.error.HTTPError(
+        url="http://127.0.0.1:2053/sub/test",
+        code=502,
+        msg="Bad Gateway",
+        hdrs={},
+        fp=io.BytesIO(b"X" * 200000),
+    )
+    msg = ns["_read_bounded_http_error"](huge_err)
+    assert len(msg) == ns["MAX_HTTP_ERROR_BYTES"]
+
+def test_patch0014_supply_chain_and_gcm_backup():
+    install_sh = ROOT / "scripts" / "waga-install.sh"
+    waga_sh = ROOT / "scripts" / "waga.sh"
+    release_yml = ROOT / ".github" / "workflows" / "release.yml"
+    sums_file = ROOT / "SHA256SUMS"
+
+    assert install_sh.exists(), "scripts/waga-install.sh must exist"
+    install_txt = install_sh.read_text(encoding="utf-8")
+    assert "--source-only" in install_txt
+    assert "ssh-keygen -Y verify" in install_txt
+    assert "waga-release" in install_txt
+
+    waga_txt = waga_sh.read_text(encoding="utf-8")
+    assert "aes-256-cbc" not in waga_txt, "Legacy AES-256-CBC must be completely removed"
+    assert "RWQ3bWFnYS" not in waga_txt, "Dummy signify placeholder keys must be removed"
+    assert "backup_crypto.py" in waga_txt
+    assert ".backup '" in waga_txt
+
+    rel_txt = release_yml.read_text(encoding="utf-8")
+    assert "-n waga-release" in rel_txt
+    assert "scripts/waga-install.sh" in rel_txt
+
+    sums_txt = sums_file.read_text(encoding="utf-8")
+    for req in (
+        "VERSION",
+        "scripts/waga.sh",
+        "scripts/waga-install.sh",
+        "scripts/waga-sub.py",
+        "tools/backup_crypto.py",
+        "tools/core-compat.sh",
+        "data/domains.json",
+        "data/routing.json",
+    ):
+        assert req in sums_txt, f"{req} missing from SHA256SUMS"
+
+def test_patch0015_sentinel_antiloop_and_hashes(tmp_path):
+    import hashlib
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    # 1. Verify every SHA256SUMS entry matches actual file bytes
+    sums_lines = [
+        line.strip()
+        for line in (ROOT / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(sums_lines) == 8
+    for line in sums_lines:
+        expected_hash, rel_path = line.split("  ", 1)
+        actual_hash = hashlib.sha256((ROOT / rel_path).read_bytes()).hexdigest()
+        assert actual_hash == expected_hash, f"Hash mismatch for {rel_path}"
+
+    # 2. Verify Sentinel 4-level engine is bundled into scripts/waga.sh
+    waga_txt = (ROOT / "scripts" / "waga.sh").read_text(encoding="utf-8")
+    assert "4-Level Sentinel Health Engine" in waga_txt
+    assert "_waga_sentinel_check_integrity" in waga_txt
+    assert "_waga_sentinel_heal_unit" in waga_txt
+
+    # 3. Verify CI enforces SHA256SUMS & build-waga.sh sync
+    ci_txt = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "sha256sum -c SHA256SUMS" in ci_txt
+    assert "git diff --exit-code scripts/waga.sh" in ci_txt
+
+    # 4. Run live Bash test of _waga_sentinel_can_restart anti-loop rate limiter
+    bash_exe = None
+    for cand in (
+        shutil.which("bash"),
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files\Git\usr\bin\bash.exe",
+    ):
+        if cand and Path(cand).exists() and "system32" not in cand.lower():
+            bash_exe = cand
+            break
+    if bash_exe:
+        state_dir = tmp_path / "sentinel_state"
+        sentinel_posix = (ROOT / "scripts" / "lib" / "sentinel.sh").as_posix()
+        state_posix = state_dir.as_posix()
+        script = f'''
+        set -euo pipefail
+        export WAGA_SENTINEL_STATE_DIR="{state_posix}"
+        export WAGA_SENTINEL_MAX_RESTARTS=3
+        export WAGA_SENTINEL_WINDOW_SEC=600
+        source "{sentinel_posix}"
+        _waga_sentinel_can_restart "x-ui"
+        _waga_sentinel_can_restart "x-ui"
+        _waga_sentinel_can_restart "x-ui"
+        if _waga_sentinel_can_restart "x-ui"; then
+          echo "UNEXPECTED_ALLOW_4TH"
+          exit 1
+        fi
+        # Different unit bucket must remain independent
+        _waga_sentinel_can_restart "nginx"
+        echo "ANTILOOP_OK"
+        '''
+        res = subprocess.run([bash_exe, "-c", script], capture_output=True, text=True, check=True)
+        assert "ANTILOOP_OK" in res.stdout
+

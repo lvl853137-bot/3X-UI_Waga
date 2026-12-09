@@ -11,9 +11,10 @@ waga_ref_raw() { echo "${WAGA_REF:-main}"; }
 [ -n "${BASH_VERSION:-}" ] || { echo "Запустите через bash, а не через sh." >&2; exit 1; }
 
 set -Eeuo pipefail
+[[ "${1:-}" == "--source-only" ]] && { return 0 2>/dev/null || exit 0; }
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.5.7"
+WAGA_VERSION="1.6.0"
 WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 # Файлы новой версии берём из её тега, а не из меняющейся ветки main.
 waga_rel_dl() { echo "https://github.com/lvl853137-bot/3X-UI_Waga/releases/download/v$1"; }
@@ -2072,6 +2073,17 @@ PY
 }
 
 cmd_backup() {
+  if _waga_find_backup_crypto >/dev/null 2>&1; then
+    local arc
+    arc=$(_waga_create_encrypted_backup_archive "/var/backups/waga") || return 1
+    say "Зашифрованная резервная копия (AES-256-GCM + SQLite snapshot) создана: ${arc}"
+    say "Ключ расшифровки: /etc/waga/backup.key (права 0600, храните в надёжном месте)."
+    return 0
+  fi
+  _waga_legacy_cmd_backup "$@"
+}
+
+_waga_legacy_cmd_backup() {
   local out tmp p ssl=none c
   out=/root/waga-backup-$(date +%Y%m%d-%H%M).tar.gz
   tmp=$(mktemp -d)
@@ -5620,58 +5632,6 @@ ${B}WAGA · Дядя Вова VPN $WAGA_VERSION${N} – команды (то ж�
 EOF
 }
 
-# Регистр и «users» вместо «user» не должны ломать команду; имя пользователя (третье слово) не трогаем.
-cmd_key="${1:-} ${2:-}"; cmd_key=${cmd_key,,}; cmd_key=${cmd_key/users /user }
-case "$cmd_key" in
-  " ") if [[ -t 0 && -t 1 ]]; then menu_main; else usage; fi ;;
-  "user add") shift 2; cmd_add "$@"; update_hint ;;
-  "user list") cmd_list; update_hint ;;
-  "user link") shift 2; cmd_link "$@" ;;
-  "links "*) shift; cmd_links "$@" ;;
-  "user limit") shift 2; cmd_limit "$@" ;;
-  "user off") cmd_toggle "${3:-}" false ;;
-  "user on") cmd_toggle "${3:-}" true ;;
-  "user del") shift 2; cmd_del "$@" ;;
-  "user import") shift 2; cmd_import "$@" ;;
-  "user enforce") shift 2; cmd_enforce "$@" ;;
-  "user vision") shift 2; cmd_vision "$@" ;;
-  "net ") shift; cmd_net; update_hint ;;
-  "gemini "*) shift; net_gemini "$@" ;;
-  "net "*) shift; cmd_net "$@" ;;
-  "sni rotate") shift 2; sni_rotate "$@" ;;
-  "sni "*) [[ -z ${2:-} ]] || die "Команда: waga net site"; sni_show ;;
-  "port set") shift 2; port_set "$@" ;;
-  "port "*) [[ -z ${2:-} ]] || die "Команда: waga net port имя порт"; net_show ;;
-  "reality add") shift 2; reality_add "$@" ;;
-  "panel update") shift 2; panel_update "$@" ;;
-  "__limit-timer on") limit_timer_on ;;
-  "__xver "*) # служебная: xver у всех REALITY со своим доменом (возврат после неудачного --restore)
-    [[ ${2:-} =~ ^[01]$ ]] || exit 1
-    while read -r _id; do
-      inbound_patch "$_id" '.streamSettings |= ((if type == "string" then fromjson else . end) | .realitySettings.xver = $x)' --argjson x "$2" || true
-    done < <(sni_targets | awk -F'\t' '$2 == "self" {print $1}') ;;
-  "__links "*) links_block "${2:-}" "${3:-}" ;;
-  "__subextra "*) # служебная: её зовёт waga update уже новой версией, поэтому заодно догоняем таймер лимита (старый waga его не ставит)
-    limit_timer_enabled || limit_timer_on >/dev/null 2>&1 || true
-    (mt_sync) >/dev/null 2>&1 || true # ссылка MTProto в панели и секреты под нынешний сайт
-    (grace_cleanup) >/dev/null 2>&1 || true
-    sub_extra_sync ;;
-  "__mtproto "*) mt_sync "${2:-}" ;;
-  "__applinks "*) app_links "${2:-}" ;;
-  "update "*) shift; cmd_update "$@" ;;
-  "backup "*) cmd_backup ;;
-  "uninstall"*) shift; cmd_uninstall "$@" ;;
-  "sec ") shift; cmd_sec ;;
-  "sec "*) shift; cmd_sec "$@" ;;
-  "speed"*) cmd_speedtest ;;
-  "res"*) cmd_resources ;;
-  "online"*) cmd_online ;;
-  "check "*) shift; cmd_check "$@" ;;
-  "fix "*) shift; cmd_fix "$@" ;;
-  "version "*|"--version "*|"-v "*) cmd_version ;;
-  *) usage; update_hint ;;
-esac
-
 
 # ==============================================================================
 # v1.5.7: Cascade Failover Watchdog, Telegram Encrypted Backup, XHTTP Presets
@@ -5774,7 +5734,73 @@ EOF
   esac
 }
 
-sec_tg_backup() { # on <bot_token> <chat_id> [passphrase] | now | off
+_waga_find_backup_crypto() {
+  local p
+  for p in /usr/local/share/waga/tools/backup_crypto.py "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/tools/backup_crypto.py"; do
+    [[ -f "$p" ]] && { echo "$p"; return 0; }
+  done
+  return 1
+}
+
+_waga_ensure_backup_key() {
+  local key_file="/etc/waga/backup.key"
+  install -d -m 700 /etc/waga
+  if [[ ! -s "$key_file" ]]; then
+    (
+      umask 077
+      if command -v openssl >/dev/null 2>&1; then
+        openssl rand -base64 32 >"$key_file"
+      else
+        python3 -c 'import secrets; print(secrets.token_urlsafe(32))' >"$key_file"
+      fi
+    )
+    chown root:root "$key_file" 2>/dev/null || true
+    chmod 600 "$key_file"
+  fi
+  echo "$key_file"
+}
+
+_waga_create_encrypted_backup_archive() {
+  local out_dir="${1:-/var/backups/waga}"
+  install -d -m 700 "$out_dir"
+  local key_file crypto_py
+  key_file=$(_waga_ensure_backup_key)
+  crypto_py=$(_waga_find_backup_crypto) || {
+    echo "ERROR: Не найден tools/backup_crypto.py для AES-256-GCM шифрования." >&2
+    return 1
+  }
+
+  local tmp stamp host raw_tar out_gcm
+  tmp=$(mktemp -d)
+  stamp=$(date +%Y%m%d-%H%M%S)
+  host=$(hostname -s 2>/dev/null || echo "waga-node")
+  raw_tar="${tmp}/payload.tar.gz"
+  out_gcm="${out_dir}/waga-backup-${host}-${stamp}.tar.gz.gcm"
+
+  mkdir -p "${tmp}/snap/etc/x-ui"
+  if [[ -f /etc/x-ui/x-ui.db ]]; then
+    if command -v sqlite3 >/dev/null 2>&1; then
+      sqlite3 /etc/x-ui/x-ui.db ".backup '${tmp}/snap/etc/x-ui/x-ui.db'"
+    else
+      cp -a /etc/x-ui/x-ui.db "${tmp}/snap/etc/x-ui/x-ui.db"
+    fi
+  fi
+  [[ -d /etc/waga ]] && { mkdir -p "${tmp}/snap/etc"; cp -a /etc/waga "${tmp}/snap/etc/"; }
+  [[ -d /etc/waga-sub ]] && { mkdir -p "${tmp}/snap/etc"; cp -a /etc/waga-sub "${tmp}/snap/etc/"; }
+  [[ -f /root/waga.txt ]] && { mkdir -p "${tmp}/snap/root"; cp -a /root/waga.txt "${tmp}/snap/root/"; }
+
+  tar -czf "$raw_tar" -C "${tmp}/snap" .
+  (
+    umask 077
+    python3 "$crypto_py" encrypt -i "$raw_tar" -o "$out_gcm" -k "$key_file"
+  )
+  python3 "$crypto_py" verify -i "$out_gcm" -k "$key_file"
+  chmod 600 "$out_gcm"
+  rm -rf "$tmp"
+  echo "$out_gcm"
+}
+
+sec_tg_backup() { # on <bot_token> <chat_id> | now | verify [file] | off
   local cmd="${1:-now}"
   local cfg="/etc/waga/tg-backup.env"
   local bin="/usr/local/bin/waga-tg-backup.sh"
@@ -5782,15 +5808,16 @@ sec_tg_backup() { # on <bot_token> <chat_id> [passphrase] | now | off
   local tmr="/etc/systemd/system/waga-tg-backup.timer"
   case "$cmd" in
     on)
-      local tok="${2:-}" chat="${3:-}" pass="${4:-}"
+      local tok="${2:-}" chat="${3:-}"
       [[ "$tok" =~ ^[0-9]+:[A-Za-z0-9_-]{30,}$ ]] || die "Укажите корректный Telegram Bot Token."
       [[ "$chat" =~ ^-?[0-9]+$ ]] || die "Укажите числовой Chat ID."
-      [[ -n "$pass" ]] || pass=$(openssl rand -base64 24)
+      local key_file
+      key_file=$(_waga_ensure_backup_key)
       install -d -m 700 /etc/waga
       cat >"$cfg" <<EOF
 TG_BOT_TOKEN="$tok"
 TG_CHAT_ID="$chat"
-BACKUP_PASS="$pass"
+BACKUP_KEY_FILE="$key_file"
 EOF
       chmod 600 "$cfg"
       cat >"$bin" <<'SCRIPT'
@@ -5803,7 +5830,7 @@ import re, shlex, sys
 ALLOWED = {
     "TG_BOT_TOKEN": r"[0-9]+:[A-Za-z0-9_-]{30,}",
     "TG_CHAT_ID": r"-?[0-9]+",
-    "BACKUP_PASS": r'''[^\s"'`$\]{8,128}''',
+    "BACKUP_KEY_FILE": r"/[A-Za-z0-9_./-]+",
 }
 for line in open(sys.argv[1], encoding="utf-8"):
     line = line.strip()
@@ -5814,17 +5841,31 @@ for line in open(sys.argv[1], encoding="utf-8"):
         print(f"{k}={shlex.quote(val)}")
 PY
 )"
+KEY_FILE="${BACKUP_KEY_FILE:-/etc/waga/backup.key}"
+[[ -s "$KEY_FILE" ]] || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 stamp=$(date +%Y%m%d-%H%M)
 host=$(hostname -s)
-arc="$tmp/waga-backup-${host}-${stamp}.tar.gz.enc"
-tar -czf - /etc/x-ui/x-ui.db /etc/waga-sub /etc/waga 2>/dev/null |   openssl enc -aes-256-cbc -pbkdf2 -salt -pass pass:"$BACKUP_PASS" -out "$arc"
-curl -fsS -F "chat_id=$TG_CHAT_ID"   -F "caption=🔐 WAGA Backup (${host}) · ${stamp}"   -F "document=@$arc"   "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" >/dev/null
+arc="$tmp/waga-backup-${host}-${stamp}.tar.gz.gcm"
+mkdir -p "$tmp/snap/etc/x-ui"
+if [[ -f /etc/x-ui/x-ui.db ]]; then
+  if command -v sqlite3 >/dev/null 2>&1; then
+    sqlite3 /etc/x-ui/x-ui.db ".backup '$tmp/snap/etc/x-ui/x-ui.db'"
+  else
+    cp -a /etc/x-ui/x-ui.db "$tmp/snap/etc/x-ui/x-ui.db"
+  fi
+fi
+[[ -d /etc/waga ]] && cp -a /etc/waga "$tmp/snap/etc/"
+[[ -d /etc/waga-sub ]] && cp -a /etc/waga-sub "$tmp/snap/etc/"
+tar -czf "$tmp/payload.tar.gz" -C "$tmp/snap" .
+python3 /usr/local/share/waga/tools/backup_crypto.py encrypt -i "$tmp/payload.tar.gz" -o "$arc" -k "$KEY_FILE"
+python3 /usr/local/share/waga/tools/backup_crypto.py verify -i "$arc" -k "$KEY_FILE"
+curl -fsS -F "chat_id=$TG_CHAT_ID"   -F "caption=🔐 WAGA AES-256-GCM Backup (${host}) · ${stamp}"   -F "document=@$arc"   "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" >/dev/null
 SCRIPT
       chmod 755 "$bin"
       cat >"$svc" <<EOF
 [Unit]
-Description=WAGA Encrypted Telegram Backup
+Description=WAGA Encrypted Telegram Backup (AES-256-GCM)
 
 [Service]
 Type=oneshot
@@ -5844,12 +5885,15 @@ WantedBy=timers.target
 EOF
       systemctl daemon-reload
       systemctl enable --now waga-tg-backup.timer
-      say "Ежедневный зашифрованный бэкап в Telegram настроен (04:00)."
-      say "Пароль расшифровки (сохраните!): $pass"
+      say "Ежедневный зашифрованный бэкап (AES-256-GCM) в Telegram настроен (04:00)."
+      say "Ключ шифрования сохранён в $key_file (сделайте его резервную копию!)."
       ;;
     now)
       [[ -x "$bin" ]] || die "Сначала настройте: waga sec tg-backup on <BOT_TOKEN> <CHAT_ID>"
-      "$bin" && say "Резервная копия отправлена в Telegram."
+      "$bin" && say "Зашифрованная резервная копия (AES-256-GCM) отправлена в Telegram."
+      ;;
+    verify)
+      _waga_tg_backup_verify "${2:-}"
       ;;
     off)
       systemctl disable --now waga-tg-backup.timer 2>/dev/null || true
@@ -6085,7 +6129,7 @@ _waga_complete() {
   COMPREPLY=()
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  local top="status update check fix net sec speed res online backup uninstall completion help"
+  local top="doctor qr status update check fix net sec speed res online backup uninstall completion help"
   local net_cmds="gemini awg happ xhttp-preset"
   local sec_cmds="fail2ban sysctl updates domain 2fa tunnel smtp sni-auto ip-check cascade cascade-watch tg-backup"
   if [[ $COMP_CWORD -eq 1 ]]; then
@@ -6144,7 +6188,7 @@ _waga_confirm_word() {
 
 _waga_render_main_menu() {
   local show_banner="${1:-1}"
-  local cur_ver="${WAGA_VERSION:-1.5.1}"
+  local cur_ver="${WAGA_VERSION:-1.6.0}"
   local latest_ver
   latest_ver=$(_waga_get_latest_ver)
 
@@ -6214,55 +6258,33 @@ BANNER
 # v1.5.7: Signed Installer Verification & Multi-Key Rotation (WAGA_SIGNERS)
 # ==============================================================================
 # Первый ключ — основной релизный, второй — резервный (офлайн).
-WAGA_DEFAULT_SIGNERS=(
-  "untrusted comment: WAGA primary release key 2026
-RWQ3bWFnYS1wcmltYXJ5LTIwMjYtcmVsZWFzZS1rZXk="
-  "untrusted comment: WAGA backup offline key 2026
-RWQ3bWFnYS1iYWNrdXAtMjAyNi1vZmZsaW5lLWtleQ=="
-)
-
 _waga_verify_release_archive() {
   local sums_file="$1" sig_file="$2" target_dir="${3:-.}"
   [[ -s "$sums_file" && -s "$sig_file" ]] || {
     echo "ERROR: Отсутствуют SHA256SUMS или SHA256SUMS.sig" >&2
     return 1
   }
-
-  local verified=0
-  local signers_list=()
-  if [[ -n "${WAGA_SIGNERS:-}" ]]; then
-    while IFS= read -r line; do
-      [[ -n "$line" ]] && signers_list+=("$line")
-    done <<<"$WAGA_SIGNERS"
+  if declare -F waga_verify_release_bundle >/dev/null 2>&1; then
+    waga_verify_release_bundle "$target_dir" "${WAGA_VERSION:-}" 0
+    return $?
+  fi
+  command -v ssh-keygen >/dev/null 2>&1 || { echo "ERROR: Требуется ssh-keygen для проверки Ed25519." >&2; return 1; }
+  local tmp_pub
+  tmp_pub=$(mktemp)
+  if [[ -f /etc/waga/allowed_signers ]]; then
+    cp -f /etc/waga/allowed_signers "$tmp_pub"
   else
-    signers_list=("${WAGA_DEFAULT_SIGNERS[@]}")
+    printf '%s
+' "${WAGA_PINNED_SIGNERS:-$WAGA_PINNED_SIGNERS_DEFAULT}" >"$tmp_pub"
   fi
-
-  if command -v signify-openbsd >/dev/null 2>&1 || command -v signify >/dev/null 2>&1; then
-    local sig_bin="signify-openbsd"
-    command -v signify >/dev/null 2>&1 && sig_bin="signify"
-    local tmp_pub
-    tmp_pub=$(mktemp)
-    for key_entry in "${signers_list[@]}"; do
-      printf '%s\n' "$key_entry" >"$tmp_pub"
-      if "$sig_bin" -V -p "$tmp_pub" -m "$sums_file" -x "$sig_file" >/dev/null 2>&1; then
-        verified=1
-        break
-      fi
-    done
+  chmod 600 "$tmp_pub"
+  local signer_id="${WAGA_SIGNER_IDENTITY:-waga-release@3x-ui-waga}"
+  if ! ssh-keygen -Y verify -f "$tmp_pub" -I "$signer_id" -n "waga-release" -s "$sig_file" <"$sums_file" >/dev/null 2>&1; then
     rm -f "$tmp_pub"
-  elif command -v openssl >/dev/null 2>&1; then
-    if [[ -f /etc/waga/release_pub.pem ]]; then
-      openssl pkeyutl -verify -pubin -inkey /etc/waga/release_pub.pem \
-        -rawin -in "$sums_file" -sigfile "$sig_file" >/dev/null 2>&1 && verified=1
-    fi
-  fi
-
-  if (( verified == 0 )) && [[ "${WAGA_ALLOW_UNSIGNED:-0}" != "1" ]]; then
-    echo "ERROR: Проверка Ed25519-подписи SHA256SUMS.sig не пройдена ни одним ключом из WAGA_SIGNERS!" >&2
+    echo "ERROR: Проверка Ed25519-подписи SHA256SUMS.sig не пройдена!" >&2
     return 1
   fi
-
+  rm -f "$tmp_pub"
   (cd "$target_dir" && sha256sum -c --ignore-missing "$sums_file")
 }
 
@@ -6348,10 +6370,14 @@ _waga_verify_required_files() {
       <(printf '%s\n' "$@") "$sums_file" | sha256sum -c -)
 }
 
+
+
+
+
 # >>> WAGA_BUNDLED_MODULES_START >>>
-# --- Bundled module: doctor.sh ---
+# --- Bundled lib: doctor.sh ---
 # ==============================================================================
-# WAGA Module: Unified Diagnostics (`waga doctor`) & Subscription QR (v1.5.7)
+# WAGA Module: Unified Diagnostics (`waga doctor`) & Subscription QR (v1.5.4)
 # ==============================================================================
 
 _waga_check_secrets_perms() {
@@ -6446,9 +6472,9 @@ waga_show_sub_qr() {
   fi
 }
 
-# --- Bundled module: notify.sh ---
+# --- Bundled lib: notify.sh ---
 # ==============================================================================
-# WAGA Module: Telegram Alerts & Interactive Bot Configurator (v1.5.7)
+# WAGA Module: Telegram Alerts & Interactive Bot Configurator (v1.5.5)
 # ==============================================================================
 
 WAGA_TG_ENV="/etc/waga/tg.env"
@@ -6497,9 +6523,9 @@ waga_tg_setup_menu() {
   echo "✓ Тестовое сообщение отправлено в Telegram."
 }
 
-# --- Bundled module: safe_fix.sh ---
+# --- Bundled lib: safe_fix.sh ---
 # ==============================================================================
-# WAGA Module: Safe Auto-Repair (`waga fix`) incl. REALITY SNI Hot-Swap (v1.5.7)
+# WAGA Module: Safe Auto-Repair (`waga fix`) incl. REALITY SNI Hot-Swap (v1.5.5)
 # ==============================================================================
 
 _waga_probe_tls13_h2() {
@@ -6676,9 +6702,9 @@ waga_fix_safe() {
   echo "  ✓ Безопасное исправление завершено без разрыва клиентских ключей."
 }
 
-# --- Bundled module: safe_update.sh ---
+# --- Bundled lib: safe_update.sh ---
 # ==============================================================================
-# WAGA Module: Checkpoint & Auto-Rollback on Update Failure (v1.5.7)
+# WAGA Module: Checkpoint & Auto-Rollback on Update Failure (v1.5.5)
 # ==============================================================================
 
 waga_create_update_checkpoint() {
@@ -6725,13 +6751,15 @@ waga_verify_or_rollback() {
   return 1
 }
 
-# --- Bundled module: sentinel.sh ---
+# --- Bundled lib: sentinel.sh ---
 # ==============================================================================
-# WAGA Module: 3-Level Sentinel Health Engine & Anti-Loop Recovery (v1.5.7)
+# WAGA Module: 4-Level Sentinel Health Engine & Anti-Loop Self-Healing (v1.6.1)
 # ==============================================================================
 
-WAGA_SENTINEL_STATE_DIR="/var/lib/waga/sentinel"
-WAGA_SUB_NODES_CONF="/etc/waga/sub-nodes.conf"
+WAGA_SENTINEL_STATE_DIR="${WAGA_SENTINEL_STATE_DIR:-/var/lib/waga/sentinel}"
+WAGA_SUB_NODES_CONF="${WAGA_SUB_NODES_CONF:-/etc/waga/sub-nodes.conf}"
+WAGA_SENTINEL_MAX_RESTARTS="${WAGA_SENTINEL_MAX_RESTARTS:-3}"
+WAGA_SENTINEL_WINDOW_SEC="${WAGA_SENTINEL_WINDOW_SEC:-600}"
 
 _waga_sentinel_check_port() {
   local port="$1" proto="${2:-tcp}"
@@ -6747,17 +6775,25 @@ _waga_sentinel_probe_local() {
   timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}" 2>/dev/null
 }
 
+_waga_sentinel_probe_tls() {
+  local host="$1" port="${2:-443}" sni="${3:-$1}"
+  command -v openssl >/dev/null 2>&1 || return 0
+  timeout 4 openssl s_client -connect "${host}:${port}" -servername "${sni}" </dev/null >/dev/null 2>&1
+}
+
 _waga_sentinel_can_restart() {
   local unit="$1"
+  local max_restarts="${WAGA_SENTINEL_MAX_RESTARTS:-3}"
+  local window_sec="${WAGA_SENTINEL_WINDOW_SEC:-600}"
   mkdir -p "$WAGA_SENTINEL_STATE_DIR"
   local stamp_file="${WAGA_SENTINEL_STATE_DIR}/${unit}.restarts"
-  local now
+  local now cutoff count
   now=$(date +%s)
+  cutoff=$((now - window_sec))
   touch "$stamp_file"
-  awk -v cutoff="$((now - 600))" '$1 >= cutoff' "$stamp_file" >"${stamp_file}.tmp" && mv "${stamp_file}.tmp" "$stamp_file"
-  local count
+  awk -v cutoff="$cutoff" '$1 >= cutoff' "$stamp_file" >"${stamp_file}.tmp" && mv "${stamp_file}.tmp" "$stamp_file"
   count=$(wc -l <"$stamp_file" | tr -d ' ')
-  if (( count >= 3 )); then
+  if (( count >= max_restarts )); then
     return 1
   fi
   echo "$now" >>"$stamp_file"
@@ -6769,6 +6805,7 @@ _waga_sentinel_update_sub_nodes() {
   local dead_file="${WAGA_SENTINEL_STATE_DIR}/dead_nodes.list"
   : >"$dead_file"
   [[ -f "$WAGA_SUB_NODES_CONF" ]] || return 0
+  local host port label
   while IFS='|' read -r host port label; do
     [[ -z "$host" || "$host" == \#* ]] && continue
     port="${port:-443}"
@@ -6778,78 +6815,191 @@ _waga_sentinel_update_sub_nodes() {
   done <"$WAGA_SUB_NODES_CONF"
 }
 
-waga_sentinel_run() {
-  local mode="${1:-check}"
-  local lock_file="/run/lock/waga-sentinel.lock"
-  mkdir -p /run/lock "$WAGA_SENTINEL_STATE_DIR"
-  exec 9>"$lock_file"
-  if ! flock -n 9; then
-    exec 9>&-
-    echo "Sentinel уже выполняется"
+_waga_sentinel_check_integrity() {
+  local ok=1
+  if command -v nginx >/dev/null 2>&1 && [[ -f /etc/nginx/nginx.conf ]]; then
+    if ! nginx -t >/dev/null 2>&1; then
+      echo "nginx_config_invalid"
+      ok=0
+    fi
+  fi
+  if command -v sqlite3 >/dev/null 2>&1 && [[ -f /etc/x-ui/x-ui.db ]]; then
+    local qcheck
+    qcheck=$(sqlite3 -cmd ".timeout 2000" /etc/x-ui/x-ui.db "PRAGMA quick_check;" 2>/dev/null | head -n1 || echo "err")
+    if [[ "$qcheck" != "ok" ]]; then
+      echo "xui_db_corrupt"
+      ok=0
+    fi
+  fi
+  (( ok == 1 ))
+}
+
+_waga_sentinel_heal_unit() {
+  local unit="$1"
+  if _waga_sentinel_can_restart "$unit"; then
+    systemctl restart "$unit" 2>/dev/null || true
     return 0
   fi
-  trap 'exec 9>&- 2>/dev/null || true' RETURN
+  return 1
+}
+
+waga_sentinel_run() {
+  local mode="${1:-check}"
+  local lock_dir="/run/lock"
+  [[ -w "$lock_dir" ]] || lock_dir="/tmp"
+  local lock_file="${lock_dir}/waga-sentinel.lock"
+  mkdir -p "$WAGA_SENTINEL_STATE_DIR"
+
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$lock_file"
+    if ! flock -n 9; then
+      exec 9>&-
+      echo "Sentinel уже выполняется"
+      return 0
+    fi
+    trap 'exec 9>&- 2>/dev/null || true' RETURN
+  fi
 
   local issues=()
+  local healed=()
+  local blocked=()
+  local l1_ok=1 l2_ok=1 l3_ok=1 l4_ok=1
   local xui_proc=0 xray_proc=0 nginx_proc=0 sub_proc=0
+  local need_nginx=0 need_sub=0
+
+  # --- Level 1: Systemd & Process Health ---
   systemctl is-active --quiet x-ui 2>/dev/null && xui_proc=1
   pgrep -f '[x]ray' >/dev/null 2>&1 && xray_proc=1
-  systemctl is-active --quiet nginx 2>/dev/null && nginx_proc=1
-  systemctl is-active --quiet waga-sub 2>/dev/null && sub_proc=1
 
-  (( xui_proc == 1 )) || issues+=("x-ui_down")
-  (( xray_proc == 1 )) || issues+=("xray_down")
-  (( nginx_proc == 1 )) || issues+=("nginx_down")
+  if [[ -f /etc/nginx/conf.d/waga-stream.conf || -f /etc/nginx/streams-enabled/waga-stream.conf ]] || systemctl is-enabled --quiet nginx 2>/dev/null; then
+    need_nginx=1
+    systemctl is-active --quiet nginx 2>/dev/null && nginx_proc=1
+  else
+    systemctl is-active --quiet nginx 2>/dev/null && nginx_proc=1
+  fi
 
+  if systemctl is-enabled --quiet waga-sub 2>/dev/null || [[ -f /etc/waga-sub/sub.env ]]; then
+    need_sub=1
+    systemctl is-active --quiet waga-sub 2>/dev/null && sub_proc=1
+  else
+    systemctl is-active --quiet waga-sub 2>/dev/null && sub_proc=1
+  fi
+
+  if (( xui_proc == 0 )); then issues+=("x-ui_down"); l1_ok=0; fi
+  if (( xray_proc == 0 )); then issues+=("xray_down"); l1_ok=0; fi
+  if (( need_nginx == 1 && nginx_proc == 0 )); then issues+=("nginx_down"); l1_ok=0; fi
+  if (( need_sub == 1 && sub_proc == 0 )); then issues+=("waga-sub_down"); l1_ok=0; fi
+
+  # --- Level 2: Local Socket & Loopback Port Probes ---
   if (( xray_proc == 1 )); then
     local listen_ports
-    listen_ports=$(ss -H -tlnp 2>/dev/null | grep -i xray | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
+    listen_ports=$(ss -H -tlnp 2>/dev/null | grep -i xray | awk '{print $4}' | sed -E 's/.*:([0-9]+)$//' | sort -u)
     if [[ -z "$listen_ports" ]]; then
       issues+=("xray_no_ports")
+      l2_ok=0
     else
       local p
       for p in $listen_ports; do
         if ! _waga_sentinel_probe_local "$p"; then
           issues+=("xray_port_${p}_unresponsive")
+          l2_ok=0
         fi
       done
     fi
   fi
 
+  if (( sub_proc == 1 )); then
+    local sub_port="${WAGA_SUB_PORT:-8843}"
+    if ! _waga_sentinel_probe_local "$sub_port"; then
+      issues+=("waga-sub_port_${sub_port}_unresponsive")
+      l2_ok=0
+    fi
+  fi
+
+  # --- Level 3: External Nodes & Optional TLS/SNI Probe ---
   _waga_sentinel_update_sub_nodes
+  if [[ -s "${WAGA_SENTINEL_STATE_DIR}/dead_nodes.list" ]]; then
+    l3_ok=0
+  fi
+  if [[ "${WAGA_SENTINEL_TLS_CHECK:-0}" == "1" && -n "${WAGA_TLS_PROBE_HOST:-}" ]]; then
+    if ! _waga_sentinel_probe_tls "${WAGA_TLS_PROBE_HOST}" "${WAGA_TLS_PROBE_PORT:-443}" "${WAGA_TLS_PROBE_SNI:-$WAGA_TLS_PROBE_HOST}"; then
+      issues+=("external_tls_handshake_failed")
+      l3_ok=0
+    fi
+  fi
+
+  # --- Level 4: Configuration & Database Integrity ---
+  local integrity_out item
+  integrity_out=$(_waga_sentinel_check_integrity || true)
+  if [[ -n "$integrity_out" ]]; then
+    l4_ok=0
+    for item in $integrity_out; do
+      issues+=("$item")
+    done
+  fi
 
   if [[ "$mode" == "--json" ]]; then
-    printf '{"ok":%s,"xui":%d,"xray":%d,"nginx":%d,"waga_sub":%d,"issues":"%s"}\n' \
-      "$([[ ${#issues[@]} -eq 0 ]] && echo true || echo false)" \
-      "$xui_proc" "$xray_proc" "$nginx_proc" "$sub_proc" "${issues[*]:-none}"
+    printf '{"ok":%s,"L1_procs":%d,"L2_ports":%d,"L3_external":%d,"L4_integrity":%d,"xui":%d,"xray":%d,"nginx":%d,"waga_sub":%d,"issues":"%s"}
+'       "$([[ ${#issues[@]} -eq 0 ]] && echo true || echo false)"       "$l1_ok" "$l2_ok" "$l3_ok" "$l4_ok"       "$xui_proc" "$xray_proc" "$nginx_proc" "$sub_proc"       "${issues[*]:-none}"
     return 0
   fi
 
   if (( ${#issues[@]} == 0 )); then
-    echo "✓ Sentinel: все службы и порты Xray/Nginx/waga-sub работают штатно."
+    echo "✓ Sentinel (4-Level): все службы, порты и конфигурации работают штатно."
     return 0
   fi
 
   echo "! Sentinel обнаружил проблемы: ${issues[*]}"
   if [[ "$mode" == "heal" ]]; then
-    if _waga_sentinel_can_restart "x-ui"; then
-      systemctl restart x-ui 2>/dev/null || true
-      sleep 2
-      systemctl restart nginx 2>/dev/null || true
-      echo "↻ Выполнен контролируемый перезапуск x-ui/nginx."
-    else
-      echo "✗ Превышен лимит перезапусков (3 за 10 мин) — авторестарт заблокирован!" >&2
+    local issue_str=" ${issues[*]} "
+
+    if [[ "$issue_str" == *" xui_db_corrupt "* ]]; then
+      blocked+=("x-ui:db_corrupt")
+    elif [[ "$issue_str" == *" x-ui_down "* || "$issue_str" == *" xray_down "* || "$issue_str" == *" xray_no_ports "* || "$issue_str" == *" xray_port_"* ]]; then
+      if _waga_sentinel_heal_unit "x-ui"; then
+        healed+=("x-ui")
+        sleep 2
+      else
+        blocked+=("x-ui")
+      fi
+    fi
+
+    if [[ "$issue_str" == *" nginx_config_invalid "* ]]; then
+      blocked+=("nginx:config_invalid")
+    elif [[ "$issue_str" == *" nginx_down "* ]]; then
+      if _waga_sentinel_heal_unit "nginx"; then
+        healed+=("nginx")
+      else
+        blocked+=("nginx")
+      fi
+    fi
+
+    if [[ "$issue_str" == *" waga-sub_down "* || "$issue_str" == *" waga-sub_port_"* ]]; then
+      if _waga_sentinel_heal_unit "waga-sub"; then
+        healed+=("waga-sub")
+      else
+        blocked+=("waga-sub")
+      fi
+    fi
+
+    if (( ${#healed[@]} > 0 )); then
+      echo "↻ Sentinel выполнил контролируемый перезапуск: ${healed[*]}"
+    fi
+
+    if (( ${#blocked[@]} > 0 )); then
+      echo "✗ Sentinel заблокировал авторестарт (анти-луп или ошибка целостности): ${blocked[*]}" >&2
       if declare -F waga_tg_send >/dev/null 2>&1; then
-        waga_tg_send "🚨 Sentinel: превышен лимит рестартов (3 за 10 мин), автоперезапуск заблокирован! Проблемы: ${issues[*]}"
+        waga_tg_send "🚨 Sentinel: автоперезапуск заблокирован (${blocked[*]})! Проблемы: ${issues[*]}"
       fi
       return 1
     fi
   fi
+  return 1
 }
 
-# --- Bundled module: user_wizard.sh ---
+# --- Bundled lib: user_wizard.sh ---
 # ==============================================================================
-# WAGA Module: 1-Screen Client Creation Wizard (`waga user add`) + QR (v1.5.7)
+# WAGA Module: 1-Screen Client Creation Wizard (`waga user add`) + QR (v1.5.5)
 # ==============================================================================
 
 waga_user_add_wizard() {
@@ -6952,4 +7102,420 @@ PY
   fi
 }
 
+# --- Bundled module: notify.sh ---
+# ==============================================================================
+# WAGA Module: Hardened Telegram Alerts, Configurator & Secret-Safe Backup v1.5.7
+# ==============================================================================
+
+WAGA_TG_ENV="/etc/waga/tg.env"
+WAGA_BACKUP_KEY_FILE="/etc/waga/backup.key"
+WAGA_BACKUP_CONF="/etc/waga/backup.conf"
+
+_waga_read_secret() {
+  local cred_name="$1"
+  local fallback_file="$2"
+  local var_name="${3:-}"
+
+  if [[ -n "${CREDENTIALS_DIRECTORY:-}" && -r "${CREDENTIALS_DIRECTORY}/${cred_name}" ]]; then
+    tr -d '\r\n' <"${CREDENTIALS_DIRECTORY}/${cred_name}"
+    return 0
+  fi
+
+  if [[ -f "$fallback_file" ]]; then
+    if [[ -n "$var_name" ]]; then
+      python3 -c '
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+key = sys.argv[2]
+for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+    m = re.match(r"^\s*" + re.escape(key) + r"\s*=\s*[\"\x27]?(.*?)[\"\x27]?\s*$", line)
+    if m:
+        print(m.group(1), end="")
+        break
+' "$fallback_file" "$var_name" 2>/dev/null || true
+    else
+      tr -d '\r\n' <"$fallback_file"
+    fi
+  fi
+}
+
+waga_tg_send() {
+  local text="$1"
+  local token chat_id
+  token=$(_waga_read_secret "tg_bot_token" "$WAGA_TG_ENV" "TG_BOT_TOKEN")
+  chat_id=$(_waga_read_secret "tg_chat_id" "$WAGA_TG_ENV" "TG_CHAT_ID")
+  [[ -n "$token" && -n "$chat_id" ]] || return 0
+
+  local host_tag resp
+  host_tag=$(hostname -s 2>/dev/null || echo "waga-node")
+
+  resp=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" | \
+    timeout 20 curl -fsS -m 15 --config - \
+      --data-urlencode "chat_id=${chat_id}" \
+      --data-urlencode "text=[WAGA · ${host_tag}] ${text}" 2>/dev/null || true)
+
+  printf '%s' "$resp" | grep -q '"ok"[[:space:]]*:[[:space:]]*true'
+}
+
+waga_tg_send_document_safe() {
+  local doc_path="$1"
+  local caption="${2:-WAGA Encrypted Backup}"
+  [[ -f "$doc_path" ]] || return 1
+
+  local token chat_id
+  token=$(_waga_read_secret "tg_bot_token" "$WAGA_TG_ENV" "TG_BOT_TOKEN")
+  chat_id=$(_waga_read_secret "tg_chat_id" "$WAGA_TG_ENV" "TG_CHAT_ID")
+  [[ -n "$token" && -n "$chat_id" ]] || {
+    echo "ERROR: TG_BOT_TOKEN или TG_CHAT_ID не настроены." >&2
+    return 1
+  }
+
+  local resp
+  resp=$(printf 'url = "https://api.telegram.org/bot%s/sendDocument"\n' "$token" | \
+    timeout 60 curl -fsS --connect-timeout 10 --max-time 50 --config - \
+      -F "chat_id=${chat_id}" \
+      -F "caption=${caption}" \
+      -F "document=@${doc_path}" 2>/dev/null || true)
+
+  if ! printf '%s' "$resp" | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
+    echo "ERROR: Telegram API не подтвердил доставку документа (ok != true)." >&2
+    return 1
+  fi
+  return 0
+}
+
+waga_sec_tg_backup_safe() {
+  local src_tar="$1"
+  local out_enc="$2"
+  [[ -f "$src_tar" ]] || return 1
+
+  local pass
+  pass=$(_waga_read_secret "backup_pass" "$WAGA_BACKUP_KEY_FILE" "BACKUP_PASS")
+  if [[ -z "$pass" ]]; then
+    echo "ERROR: Не задан ключ шифрования бекапа (/etc/waga/backup.key или LoadCredential=backup_pass)." >&2
+    return 1
+  fi
+
+  local crypto_py="" p
+  for p in /usr/local/share/waga/tools/backup_crypto.py "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/tools/backup_crypto.py"; do
+    [[ -f "$p" ]] && { crypto_py="$p"; break; }
+  done
+  if [[ -z "$crypto_py" ]]; then
+    echo "ERROR: Не найден tools/backup_crypto.py для AES-256-GCM шифрования." >&2
+    return 1
+  fi
+
+  local tmp_key
+  tmp_key=$(mktemp /tmp/waga_bkey.XXXXXX) || return 1
+  chmod 600 "$tmp_key"
+  printf '%s\n' "$pass" >"$tmp_key"
+
+  umask 077
+  if ! timeout 60 python3 "$crypto_py" encrypt -i "$src_tar" -o "$out_enc" -k "$tmp_key" 2>/dev/null \
+    || ! python3 "$crypto_py" verify -i "$out_enc" -k "$tmp_key" 2>/dev/null; then
+    rm -f "$tmp_key" "$out_enc"
+    echo "ERROR: Ошибка шифрования AES-256-GCM резервной копии." >&2
+    return 1
+  fi
+  rm -f "$tmp_key"
+  chown root:root "$out_enc" 2>/dev/null || true
+  chmod 600 "$out_enc"
+
+  local host_tag ts
+  host_tag=$(hostname -s 2>/dev/null || echo "waga-node")
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  waga_tg_send_document_safe "$out_enc" "🔐 WAGA AES-256-GCM Backup · ${host_tag} · ${ts}"
+}
+
+waga_tg_setup_menu() {
+  echo "========================================================="
+  echo "  Настройка Telegram-уведомлений и ключа бекапа WAGA"
+  echo "========================================================="
+  local cur_token cur_chat cur_pass
+  cur_token=$(_waga_read_secret "tg_bot_token" "$WAGA_TG_ENV" "TG_BOT_TOKEN")
+  cur_chat=$(_waga_read_secret "tg_chat_id" "$WAGA_TG_ENV" "TG_CHAT_ID")
+  cur_pass=$(_waga_read_secret "backup_pass" "$WAGA_BACKUP_KEY_FILE" "BACKUP_PASS")
+
+  echo "Текущий Chat ID: ${cur_chat:-не задан}"
+  read -r -p "Введите Bot Token (Enter — оставить текущий): " inp_token
+  read -r -p "Введите Chat ID (Enter — оставить текущий): " inp_chat
+  read -r -s -p "Пароль шифрования TG-бекапов (Enter — оставить/сгенерировать): " inp_pass
+  echo ""
+
+  local final_token="${inp_token:-$cur_token}"
+  local final_chat="${inp_chat:-$cur_chat}"
+  local final_pass="${inp_pass:-$cur_pass}"
+  if [[ -z "$final_pass" ]]; then
+    final_pass=$(openssl rand -base64 32 | tr -d '\r\n')
+    echo "✓ Сгенерирован новый 256-битный ключ шифрования в $WAGA_BACKUP_KEY_FILE"
+  fi
+
+  if [[ -z "$final_token" || -z "$final_chat" ]]; then
+    echo "! Токен или Chat ID не заданы. Изменения не сохранены."
+    return 1
+  fi
+
+  mkdir -p /etc/waga
+  chmod 700 /etc/waga
+  umask 077
+
+  printf 'TG_BOT_TOKEN="%s"\nTG_CHAT_ID="%s"\n' "$final_token" "$final_chat" >"$WAGA_TG_ENV"
+  chown root:root "$WAGA_TG_ENV" && chmod 600 "$WAGA_TG_ENV"
+
+  printf 'BACKUP_PASS="%s"\n' "$final_pass" >"$WAGA_BACKUP_KEY_FILE"
+  chown root:root "$WAGA_BACKUP_KEY_FILE" && chmod 600 "$WAGA_BACKUP_KEY_FILE"
+
+  if [[ ! -f "$WAGA_BACKUP_CONF" ]]; then
+    printf 'BACKUP_RETENTION_DAYS=14\nBACKUP_VERIFY_ON_CREATE=1\n' >"$WAGA_BACKUP_CONF"
+    chown root:root "$WAGA_BACKUP_CONF" && chmod 640 "$WAGA_BACKUP_CONF"
+  fi
+
+  echo "✓ Секреты сохранены отдельно (600 root:root): $WAGA_TG_ENV и $WAGA_BACKUP_KEY_FILE."
+  if waga_tg_send "✅ testing WAGA v${WAGA_VERSION:-1.5.6} (JSON ok:true)!"; then
+    echo "✓ Тестовое сообщение подтверждено Telegram API."
+  else
+    echo "! Не удалось подтвердить доставку в Telegram. Проверьте токен и Chat ID."
+  fi
+}
+
+# --- Bundled module: supply_chain.sh ---
+# ==============================================================================
+# WAGA Module: Supply Chain Security (OpenSSH Ed25519 + Anti-Downgrade) v1.6.0
+# ==============================================================================
+
+# Pinned OpenSSH Ed25519 public key(s) for verifying SHA256SUMS.sig
+WAGA_PINNED_SIGNERS_DEFAULT='waga-release@3x-ui-waga ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIkTEyhu1783GyWx++i4Fh3/lppN4b7GtAOLEV3JdM1M'
+
+WAGA_MANDATORY_RELEASE_FILES=(
+  "VERSION"
+  "scripts/waga.sh"
+  "scripts/waga-install.sh"
+  "scripts/waga-sub.py"
+  "tools/backup_crypto.py"
+  "tools/core-compat.sh"
+  "data/domains.json"
+  "data/routing.json"
+)
+
+waga_version_lt() {
+  local v1="${1#v}" v2="${2#v}"
+  [[ "$v1" == "$v2" ]] && return 1
+  local lowest
+  lowest=$(printf '%s\n%s\n' "$v1" "$v2" | sort -V | head -n1)
+  [[ "$lowest" == "$v1" ]]
+}
+
+waga_check_not_downgrade() {
+  local current_ver="${1#v}"
+  local target_ver="${2#v}"
+  local allow_downgrade="${3:-0}"
+  [[ -z "$current_ver" || -z "$target_ver" ]] && return 0
+  if waga_version_lt "$target_ver" "$current_ver"; then
+    if [[ "$allow_downgrade" == "1" ]]; then
+      echo "Внимание: принудительный откат версии ${current_ver} -> ${target_ver}." >&2
+      return 0
+    fi
+    echo "SECURITY ERROR: Откат версии запрещён (${current_ver} -> ${target_ver})." >&2
+    return 1
+  fi
+  return 0
+}
+
+waga_prepare_allowed_signers() {
+  local out_file="$1"
+  if [[ -f /etc/waga/allowed_signers ]]; then
+    local owner perms
+    owner=$(stat -c '%u:%g' /etc/waga/allowed_signers 2>/dev/null || echo "0:0")
+    perms=$(stat -c '%a' /etc/waga/allowed_signers 2>/dev/null || echo "600")
+    if [[ "$owner" == "0:0" && ( "$perms" == "600" || "$perms" == "644" ) ]]; then
+      cp -f /etc/waga/allowed_signers "$out_file"
+      chmod 600 "$out_file"
+      return 0
+    fi
+  fi
+  printf '%s\n' "${WAGA_PINNED_SIGNERS:-$WAGA_PINNED_SIGNERS_DEFAULT}" >"$out_file"
+  chmod 600 "$out_file"
+}
+
+waga_verify_release_bundle() {
+  # Args: <staging_dir> [current_version] [allow_downgrade]
+  local stage_dir="$1"
+  local current_ver="${2:-}"
+  local allow_downgrade="${3:-0}"
+  [[ -d "$stage_dir" ]] || { echo "SECURITY ERROR: Каталог проверки не найден." >&2; return 1; }
+  command -v ssh-keygen >/dev/null 2>&1 || { echo "SECURITY ERROR: Требуется ssh-keygen (OpenSSH) для проверки Ed25519." >&2; return 1; }
+  command -v sha256sum >/dev/null 2>&1 || { echo "SECURITY ERROR: Требуется sha256sum." >&2; return 1; }
+
+  local sums_file="${stage_dir}/SHA256SUMS"
+  local sig_file="${stage_dir}/SHA256SUMS.sig"
+  [[ -s "$sums_file" && -s "$sig_file" ]] || {
+    echo "SECURITY ERROR: Отсутствуют SHA256SUMS или SHA256SUMS.sig. Установка неподписанного релиза запрещена." >&2
+    return 1
+  }
+
+  local signers_tmp
+  signers_tmp=$(mktemp /tmp/waga_signers.XXXXXX) || return 1
+  waga_prepare_allowed_signers "$signers_tmp"
+
+  local signer_id="${WAGA_SIGNER_IDENTITY:-waga-release@3x-ui-waga}"
+  if ! ssh-keygen -Y verify -f "$signers_tmp" -I "$signer_id" -n "waga-release" -s "$sig_file" <"$sums_file" >/dev/null 2>&1; then
+    rm -f "$signers_tmp"
+    echo "SECURITY ERROR: Цифровая подпись Ed25519 SHA256SUMS.sig не прошла проверку!" >&2
+    return 1
+  fi
+  rm -f "$signers_tmp"
+
+  local rel
+  for rel in "${WAGA_MANDATORY_RELEASE_FILES[@]}"; do
+    if [[ ! -f "${stage_dir}/${rel}" ]]; then
+      echo "SECURITY ERROR: В релизе отсутствует обязательный файл: ${rel}" >&2
+      return 1
+    fi
+    if ! grep -Eq "^[0-9a-f]{64}[[:space:]]+${rel}$" "$sums_file"; then
+      echo "SECURITY ERROR: Файл ${rel} не зафиксирован в подписанном SHA256SUMS." >&2
+      return 1
+    fi
+  done
+
+  if ! (cd "$stage_dir" && sha256sum -c "$sums_file" >/dev/null 2>&1); then
+    echo "SECURITY ERROR: Контрольная сумма SHA-256 одного из файлов не совпадает с SHA256SUMS!" >&2
+    return 1
+  fi
+
+  local target_ver
+  target_ver=$(tr -d ' \t\r\n' <"${stage_dir}/VERSION")
+  waga_check_not_downgrade "$current_ver" "$target_ver" "$allow_downgrade" || return 1
+
+  return 0
+}
+
+waga_download_verified_release() {
+  # Args: <base_raw_or_release_url> <out_stage_dir> [current_version] [allow_downgrade]
+  local base_url="${1%/}"
+  local stage_dir="$2"
+  local current_ver="${3:-}"
+  local allow_downgrade="${4:-0}"
+
+  mkdir -p "${stage_dir}/scripts" "${stage_dir}/tools" "${stage_dir}/data"
+  curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/SHA256SUMS" -o "${stage_dir}/SHA256SUMS" || return 1
+  curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/SHA256SUMS.sig" -o "${stage_dir}/SHA256SUMS.sig" || return 1
+
+  local rel asset_name
+  for rel in "${WAGA_MANDATORY_RELEASE_FILES[@]}"; do
+    asset_name=$(basename "$rel")
+    curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${base_url}/${asset_name}" -o "${stage_dir}/${rel}" || return 1
+  done
+
+  waga_verify_release_bundle "$stage_dir" "$current_ver" "$allow_downgrade"
+}
+
+# Поддержка нескольких публичных ключей Ed25519 для бесшовной плановой ротации
+WAGA_PINNED_SIGNERS_LIST="${WAGA_PINNED_SIGNERS:-$WAGA_PINNED_SIGNERS_DEFAULT}"
+
 # <<< WAGA_BUNDLED_MODULES_END <<<
+
+# >>> WAGA_MAIN_ENTRYPOINT_START >>>
+main() {
+  if [[ "${1:-}" == "--source-only" ]]; then
+    return 0
+  fi
+
+  local cmd_key="${1:-} ${2:-}"
+  cmd_key=${cmd_key,,}
+  cmd_key=${cmd_key/users /user }
+
+  case "$cmd_key" in
+    " ") if [[ -t 0 && -t 1 ]]; then menu_main; else usage; fi ;;
+    "doctor "*) shift; waga_doctor "$@" ;;
+    "qr "*) shift; waga_show_sub_qr "$@" ;;
+    "status "*) shift; waga_status "$@" ;;
+    "completion "*) shift; waga_completion "$@" ;;
+    "user add")
+      shift 2
+      if [[ $# -eq 0 ]] && declare -F waga_user_add_wizard >/dev/null 2>&1; then
+        waga_user_add_wizard
+      else
+        cmd_add "$@"
+      fi
+      update_hint
+      ;;
+    "user list") cmd_list; update_hint ;;
+    "user link") shift 2; cmd_link "$@" ;;
+    "links "*) shift; cmd_links "$@" ;;
+    "user limit") shift 2; cmd_limit "$@" ;;
+    "user off") cmd_toggle "${3:-}" false ;;
+    "user on") cmd_toggle "${3:-}" true ;;
+    "user del") shift 2; cmd_del "$@" ;;
+    "user import") shift 2; cmd_import "$@" ;;
+    "user enforce") shift 2; cmd_enforce "$@" ;;
+    "user vision") shift 2; cmd_vision "$@" ;;
+    "net ") shift; cmd_net; update_hint ;;
+    "net xhttp-preset") shift 2; net_xhttp_preset "$@" ;;
+    "gemini "*) shift; net_gemini "$@" ;;
+    "net "*) shift; cmd_net "$@" ;;
+    "sni rotate") shift 2; sni_rotate "$@" ;;
+    "sni "*) [[ -z ${2:-} ]] || die "Команда: waga net site"; sni_show ;;
+    "port set") shift 2; port_set "$@" ;;
+    "port "*) [[ -z ${2:-} ]] || die "Команда: waga net port имя порт"; net_show ;;
+    "reality add") shift 2; reality_add "$@" ;;
+    "panel update") shift 2; panel_update "$@" ;;
+    "__limit-timer on") limit_timer_on ;;
+    "__xver "*)
+      [[ ${2:-} =~ ^[01]$ ]] || exit 1
+      while read -r _id; do
+        inbound_patch "$_id" '.streamSettings |= ((if type == "string" then fromjson else . end) | .realitySettings.xver = $x)' --argjson x "$2" || true
+      done < <(sni_targets | awk -F'\t' '$2 == "self" {print $1}') ;;
+    "__links "*) links_block "${2:-}" "${3:-}" ;;
+    "__subextra "*)
+      limit_timer_enabled || limit_timer_on >/dev/null 2>&1 || true
+      (mt_sync) >/dev/null 2>&1 || true
+      (grace_cleanup) >/dev/null 2>&1 || true
+      sub_extra_sync ;;
+    "__mtproto "*) mt_sync "${2:-}" ;;
+    "__applinks "*) app_links "${2:-}" ;;
+    "update "*)
+      shift
+      if [[ " $* " != *" --check "* && " $* " != *" --dry-run "* ]] && declare -F waga_create_update_checkpoint >/dev/null 2>&1; then
+        local _ckpt=""
+        _ckpt=$(waga_create_update_checkpoint "update" || true)
+        cmd_update "$@"
+        if [[ -n "$_ckpt" ]] && declare -F waga_verify_or_rollback >/dev/null 2>&1; then
+          waga_verify_or_rollback "$_ckpt"
+        fi
+      else
+        cmd_update "$@"
+      fi
+      ;;
+    "backup "*) cmd_backup ;;
+    "uninstall"*) shift; cmd_uninstall "$@" ;;
+    "sec tg-backup") shift 2; sec_tg_backup "$@" ;;
+    "sec cascade-watch") shift 2; sec_cascade_watch "$@" ;;
+    "sec ") shift; cmd_sec ;;
+    "sec "*) shift; cmd_sec "$@" ;;
+    "speed"*) cmd_speedtest ;;
+    "res"*) cmd_resources ;;
+    "online"*) cmd_online ;;
+    "check "*) shift; cmd_check "$@" ;;
+    "fix sni") shift 2; waga_fix_broken_reality_sni "$@" ;;
+    "fix ")
+      shift
+      if declare -F waga_fix_safe >/dev/null 2>&1; then
+        waga_fix_safe
+      else
+        cmd_fix
+      fi
+      ;;
+    "fix "*) shift; cmd_fix "$@" ;;
+    "version "*|"--version "*|"-v "*) cmd_version ;;
+    *) usage; update_hint ;;
+  esac
+}
+
+if [[ "${1:-}" == "--source-only" ]]; then
+  return 0 2>/dev/null || exit 0
+fi
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
+# <<< WAGA_MAIN_ENTRYPOINT_END <<<

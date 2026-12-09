@@ -20,6 +20,111 @@ import urllib.request as _waga_urlrequest
 class WagaSecurityError(ValueError):
     pass
 
+import os
+import re
+import time
+import urllib.parse
+import urllib.request
+
+ALLOWED_GEO_HOSTS = frozenset({
+    "github.com",
+    "raw.githubusercontent.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "cdn.jsdelivr.net",
+})
+MAX_GEO_BYTES = 48 * 1024 * 1024
+MAX_HTTP_ERROR_BYTES = 65536
+HWID_SAFE_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def _read_bounded_http_error(err, limit: int = MAX_HTTP_ERROR_BYTES) -> str:
+    try:
+        raw = err.read(limit) or b""
+        return raw.decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+    finally:
+        try:
+            err.close()
+        except Exception:
+            pass
+
+
+def _read_bounded_local_file(path: str, max_bytes: int) -> str:
+    size = os.path.getsize(path)
+    if size > max_bytes:
+        raise WagaSecurityError(f"File {path} ({size}B) exceeds limit {max_bytes}B")
+    with open(path, "rb") as f:
+        data = f.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise WagaSecurityError(f"File {path} exceeded limit {max_bytes}B")
+    return data.decode("utf-8", errors="replace")
+
+
+class _GeoTrustedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlsplit(newurl)
+        if parsed.scheme != "https" or (parsed.hostname or "").lower() not in ALLOWED_GEO_HOSTS:
+            raise WagaSecurityError(f"Blocked untrusted Geo redirect target: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _waga_fetch_geo_asset(
+    kind: str,
+    url: str,
+    cache_dir: str = "/var/lib/waga/geo",
+    max_bytes: int = MAX_GEO_BYTES,
+    timeout: float = 30.0,
+):
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host not in ALLOWED_GEO_HOSTS or parsed.username or parsed.password:
+        raise WagaSecurityError(f"Untrusted Geo asset URL: {url}")
+
+    safe_kind = re.sub(r"[^a-zA-Z0-9._-]", "_", kind)
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_path = os.path.join(cache_dir, f"{safe_kind}.dat")
+
+    if os.path.isfile(cache_path):
+        age = time.time() - os.path.getmtime(cache_path)
+        if age < 86400 and os.path.getsize(cache_path) > 0:
+            with open(cache_path, "rb") as f:
+                return f.read(max_bytes)
+
+    opener = urllib.request.build_opener(_GeoTrustedRedirectHandler())
+    req = urllib.request.Request(url, headers={"User-Agent": "WAGA-SubProxy/1.6"})
+    tmp_path = f"{cache_path}.tmp.{os.getpid()}"
+    total = 0
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw_cl = resp.headers.get("Content-Length")
+            if raw_cl and int(raw_cl.strip()) > max_bytes:
+                raise WagaSecurityError(f"Geo asset {kind} exceeds {max_bytes} bytes")
+            with open(tmp_path, "wb") as out_f:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise WagaSecurityError(f"Geo asset {kind} stream exceeded {max_bytes} bytes")
+                    out_f.write(chunk)
+        os.replace(tmp_path, cache_path)
+        with open(cache_path, "rb") as f:
+            return f.read(max_bytes)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 0:
+            with open(cache_path, "rb") as f:
+                return f.read(max_bytes)
+        return None
+
+
 _WAGA_ALLOWED_CLIENT_HEADERS = {
     "x-hwid",
     "x-device-os",
@@ -861,8 +966,9 @@ if __name__ == "__main__":
         if not names:
             return []
         try:
-            with _waga_hardened_urlopen(GEO_URL.format(kind), timeout=30) as r:
-                data = r.read(48 * 1024 * 1024)
+            data = _waga_fetch_geo_asset(kind, GEO_URL.format(kind), timeout=30)
+            if not data:
+                raise OSError("Geo asset unavailable")
         except (urllib.error.URLError, OSError) as e:
             print(f"Категории {kind.upper()} не проверил: база недоступна ({e}). Названия сверьте по github.com/MetaCubeX/meta-rules-dat.")
             return []

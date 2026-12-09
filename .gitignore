@@ -5,3 +5,6 @@ __pycache__/
 *.py[cod]
 .coverage
 waga-patch-backup-*/
+
+waga-patch*-backup-*/
+.waga-backups/

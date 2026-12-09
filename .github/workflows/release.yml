@@ -20,16 +20,21 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Syntax check & test suite
+      - name: Build single-file CLI & run test suite
         run: |
-          find scripts -name '*.sh' -exec bash -n {} +
+          bash tools/build-waga.sh
+          find scripts tools -name '*.sh' -exec bash -n {} +
           pip install -q pytest cryptography pyyaml
-          PYTHONDONTWRITEBYTECODE=1 pytest -q
+          PYTHONDONTWRITEBYTECODE=1 pytest -q tests/
 
       - name: Generate SHA256SUMS
         run: |
           rm -f SHA256SUMS SHA256SUMS.sig
-          find scripts -type f ! -path '*/__pycache__/*' ! -name '*.pyc' | sort | xargs sha256sum > SHA256SUMS
+          {
+            for f in VERSION scripts/waga.sh scripts/waga-install.sh scripts/waga-sub.py tools/backup_crypto.py tools/core-compat.sh data/domains.json data/routing.json; do
+              sha256sum "$f"
+            done
+          } | LC_ALL=C sort -k2,2 > SHA256SUMS
           cat SHA256SUMS
 
       - name: Sign SHA256SUMS with OpenSSH Ed25519 (ssh-keygen -Y sign)
@@ -38,7 +43,7 @@ jobs:
         run: |
           printf '%s\n' "$WAGA_SIGNING_KEY" | tr -d '\r' > /tmp/waga_sign_ed25519
           chmod 600 /tmp/waga_sign_ed25519
-          ssh-keygen -Y sign -f /tmp/waga_sign_ed25519 -n file SHA256SUMS
+          ssh-keygen -Y sign -f /tmp/waga_sign_ed25519 -n waga-release SHA256SUMS
           rm -f /tmp/waga_sign_ed25519
 
       - name: Publish GitHub Release
@@ -48,4 +53,11 @@ jobs:
           files: |
             SHA256SUMS
             SHA256SUMS.sig
+            VERSION
+            scripts/waga.sh
             scripts/waga-install.sh
+            scripts/waga-sub.py
+            tools/backup_crypto.py
+            tools/core-compat.sh
+            data/domains.json
+            data/routing.json

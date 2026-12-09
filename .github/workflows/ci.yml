@@ -16,7 +16,13 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck bats openssl python3-pytest python3-cryptography python3-yaml
+          sudo apt-get install -y -qq shellcheck bats openssl sqlite3 python3-pytest python3-cryptography python3-yaml
+
+      - name: Verify bundle synchronization & SHA256SUMS
+        run: |
+          bash tools/build-waga.sh
+          git diff --exit-code scripts/waga.sh
+          sha256sum -c SHA256SUMS
 
       - name: Run ShellCheck
         run: |

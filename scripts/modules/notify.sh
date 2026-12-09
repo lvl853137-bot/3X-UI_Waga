@@ -91,20 +91,35 @@ waga_sec_tg_backup_safe() {
     return 1
   fi
 
-  umask 077
-  if ! timeout 60 openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt \
-    -in "$src_tar" -out "$out_enc" -pass fd:3 3<<<"$pass" 2>/dev/null; then
-    rm -f "$out_enc"
-    echo "ERROR: Ошибка шифрования резервной копии." >&2
+  local crypto_py="" p
+  for p in /usr/local/share/waga/tools/backup_crypto.py "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/tools/backup_crypto.py"; do
+    [[ -f "$p" ]] && { crypto_py="$p"; break; }
+  done
+  if [[ -z "$crypto_py" ]]; then
+    echo "ERROR: Не найден tools/backup_crypto.py для AES-256-GCM шифрования." >&2
     return 1
   fi
+
+  local tmp_key
+  tmp_key=$(mktemp /tmp/waga_bkey.XXXXXX) || return 1
+  chmod 600 "$tmp_key"
+  printf '%s\n' "$pass" >"$tmp_key"
+
+  umask 077
+  if ! timeout 60 python3 "$crypto_py" encrypt -i "$src_tar" -o "$out_enc" -k "$tmp_key" 2>/dev/null \
+    || ! python3 "$crypto_py" verify -i "$out_enc" -k "$tmp_key" 2>/dev/null; then
+    rm -f "$tmp_key" "$out_enc"
+    echo "ERROR: Ошибка шифрования AES-256-GCM резервной копии." >&2
+    return 1
+  fi
+  rm -f "$tmp_key"
   chown root:root "$out_enc" 2>/dev/null || true
   chmod 600 "$out_enc"
 
   local host_tag ts
   host_tag=$(hostname -s 2>/dev/null || echo "waga-node")
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  waga_tg_send_document_safe "$out_enc" "🔐 WAGA Backup · ${host_tag} · ${ts}"
+  waga_tg_send_document_safe "$out_enc" "🔐 WAGA AES-256-GCM Backup · ${host_tag} · ${ts}"
 }
 
 waga_tg_setup_menu() {
