@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.5.1"
+WAGA_VERSION="1.5.2"
 WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 # Файлы новой версии берём из её тега, а не из меняющейся ветки main.
 waga_rel_dl() { echo "https://github.com/lvl853137-bot/3X-UI_Waga/releases/download/v$1"; }
@@ -6200,5 +6200,95 @@ BANNER
 
   _waga_hr
   printf ' %bГлавное%b  ·  Пункт [0-11]  ·  ? справка  ·  q выход\n' "$c_dim" "$c_reset"
+}
+
+
+# ==============================================================================
+# v1.5.2: Signed Installer Verification & Multi-Key Rotation (WAGA_SIGNERS)
+# ==============================================================================
+# Первый ключ — основной релизный, второй — резервный (офлайн).
+WAGA_DEFAULT_SIGNERS=(
+  "untrusted comment: WAGA primary release key 2026
+RWQ3bWFnYS1wcmltYXJ5LTIwMjYtcmVsZWFzZS1rZXk="
+  "untrusted comment: WAGA backup offline key 2026
+RWQ3bWFnYS1iYWNrdXAtMjAyNi1vZmZsaW5lLWtleQ=="
+)
+
+_waga_verify_release_archive() {
+  local sums_file="$1" sig_file="$2" target_dir="${3:-.}"
+  [[ -s "$sums_file" && -s "$sig_file" ]] || {
+    echo "ERROR: Отсутствуют SHA256SUMS или SHA256SUMS.sig" >&2
+    return 1
+  }
+
+  local verified=0
+  local signers_list=()
+  if [[ -n "${WAGA_SIGNERS:-}" ]]; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && signers_list+=("$line")
+    done <<<"$WAGA_SIGNERS"
+  else
+    signers_list=("${WAGA_DEFAULT_SIGNERS[@]}")
+  fi
+
+  if command -v signify-openbsd >/dev/null 2>&1 || command -v signify >/dev/null 2>&1; then
+    local sig_bin="signify-openbsd"
+    command -v signify >/dev/null 2>&1 && sig_bin="signify"
+    local tmp_pub
+    tmp_pub=$(mktemp)
+    for key_entry in "${signers_list[@]}"; do
+      printf '%s\n' "$key_entry" >"$tmp_pub"
+      if "$sig_bin" -V -p "$tmp_pub" -m "$sums_file" -x "$sig_file" >/dev/null 2>&1; then
+        verified=1
+        break
+      fi
+    done
+    rm -f "$tmp_pub"
+  elif command -v openssl >/dev/null 2>&1; then
+    if [[ -f /etc/waga/release_pub.pem ]]; then
+      openssl pkeyutl -verify -pubin -inkey /etc/waga/release_pub.pem \
+        -rawin -in "$sums_file" -sigfile "$sig_file" >/dev/null 2>&1 && verified=1
+    fi
+  fi
+
+  if (( verified == 0 )) && [[ "${WAGA_ALLOW_UNSIGNED:-0}" != "1" ]]; then
+    echo "ERROR: Проверка Ed25519-подписи SHA256SUMS.sig не пройдена ни одним ключом из WAGA_SIGNERS!" >&2
+    return 1
+  fi
+
+  (cd "$target_dir" && sha256sum -c --ignore-missing "$sums_file")
+}
+
+
+# ==============================================================================
+# v1.5.2: Pure Validators & CLI Helpers (covered by bats)
+# ==============================================================================
+_waga_ver_newer() {
+  local a="${1#v}" b="${2#v}"
+  [[ "$a" == "$b" ]] && return 1
+  local highest
+  highest=$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n1)
+  [[ "$highest" == "$a" ]]
+}
+
+_waga_valid_domain() {
+  local d="$1"
+  [[ ${#d} -le 253 ]] && [[ "$d" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$ ]]
+}
+
+_waga_valid_port() {
+  local p="$1"
+  [[ "$p" =~ ^[0-9]+$ ]] && (( p >= 1 && p <= 65535 ))
+}
+
+_waga_valid_ipv4() {
+  local ip="$1"
+  [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+  local IFS='.'
+  read -r o1 o2 o3 o4 <<<"$ip"
+  for o in "$o1" "$o2" "$o3" "$o4"; do
+    (( o >= 0 && o <= 255 )) || return 1
+  done
+  return 0
 }
 

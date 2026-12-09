@@ -40,7 +40,7 @@ wait_apt_idle() {
 XUI_VERSION="v3.12.0"
 # SHA256 установщика 3X-UI закреплённой версии для контроля целостности.
 XUI_INSTALL_SHA256="18616fe26c8f6c92db6daa2dcd7cd53c5143ee69ecfd26d8ea6dc9b2c78607a6"
-WAGA_VERSION="1.5.1"
+WAGA_VERSION="1.5.2"
 # Файлы waga и waga-sub берутся из репозитория WAGA.
 WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 # Ядро Xray для панели. С 26.7.x клиенты на Mihomo и sing-box (Hiddify, FlClash,
@@ -2387,3 +2387,17 @@ EOF
 }
 
 main "$@"
+
+_waga_download_and_verify() {
+  local base_url="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
+  local tmp_dir
+  tmp_dir=$(mktemp -d)
+  curl -fsSL "${base_url}/SHA256SUMS" -o "${tmp_dir}/SHA256SUMS"
+  curl -fsSL "${base_url}/SHA256SUMS.sig" -o "${tmp_dir}/SHA256SUMS.sig"
+  mkdir -p "${tmp_dir}/scripts"
+  curl -fsSL "${base_url}/scripts/waga.sh" -o "${tmp_dir}/scripts/waga.sh"
+  _waga_verify_release_archive "${tmp_dir}/SHA256SUMS" "${tmp_dir}/SHA256SUMS.sig" "${tmp_dir}"
+  install -m 0755 "${tmp_dir}/scripts/waga.sh" /usr/local/bin/waga
+  rm -rf "${tmp_dir}"
+}
+

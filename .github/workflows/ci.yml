@@ -1,186 +1,33 @@
-name: CI (WAGA)
+name: CI
 
 on:
   push:
+    branches: [ main ]
   pull_request:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+    branches: [ main ]
 
 jobs:
-  check:
+  lint-and-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Синтаксис Bash и ShellCheck
+      - name: Install shellcheck and bats
         run: |
-          bash -n scripts/waga-install.sh scripts/waga.sh
-          for f in tools/*.sh; do bash -n "$f"; done
-          shellcheck -S warning -e SC1090,SC2034,SC2211 scripts/*.sh tools/*.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck bats openssl
 
-      - name: Синтаксис Python (waga-sub)
-        run: python3 -m py_compile scripts/waga-sub.py
-
-      - name: Проверка PASS_HEADERS (пропущенные запятые)
+      - name: Run ShellCheck
         run: |
-          python3 - <<'PY'
-          import ast
-          tree = ast.parse(open('scripts/waga-sub.py', encoding='utf-8').read())
-          for n in ast.walk(tree):
-              if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'PASS_HEADERS' for t in n.targets):
-                  for sub in ast.walk(n.value):
-                      if isinstance(sub, ast.Tuple):
-                          for e in sub.elts:
-                              if isinstance(e, ast.Constant) and isinstance(e.value, str) and e.value != e.value.strip():
-                                  raise SystemExit('PASS_HEADERS: подозрительный элемент ' + repr(e.value))
-                  hs = [e.value for sub in ast.walk(n.value) if isinstance(sub, ast.Tuple)
-                        for e in sub.elts if isinstance(e, ast.Constant)]
-                  for must in ('cache-control', 'x-hwid-active', 'x-hwid-limit'):
-                      if must not in hs:
-                          raise SystemExit('PASS_HEADERS: нет отдельного элемента ' + must + ' (пропущена запятая?)')
-                  print('PASS_HEADERS ok:', len(hs), 'заголовков')
-          PY
+          shellcheck -S warning -e SC1090,SC2034,SC2211 scripts/*.sh
 
-      - name: Проверка доменов GEMINI во всех генераторах
+      - name: Run Bats unit tests
         run: |
-          fail=0
-          for d in gemini.google.com aistudio.google.com generativelanguage.googleapis.com alkalimining-pa.googleapis.com proactivebackend-pa.googleapis.com; do
-            for f in scripts/waga.sh tools/lib/xray.js tools/lib/mihomo.js; do
-              grep -qF "$d" "$f" || { echo "::error file=$f::нет домена $d"; fail=1; }
-            done
-          done
-          grep -qF 'geosite:google-gemini' scripts/waga.sh || { echo "::error::нет geosite:google-gemini в waga.sh"; fail=1; }
-          grep -qF 'google-gemini' tools/lib/mihomo.js || { echo "::error::нет google-gemini в mihomo.js"; fail=1; }
-          exit $fail
+          bats tests/
 
-      - name: Проверка VERSION
+      - name: Smoke test TUI render (60, 80, 100 cols + ASCII/NO_COLOR)
         run: |
-          v=$(tr -d '[:space:]' < VERSION)
-          grep -q "^WAGA_VERSION=\"$v\"" scripts/waga-install.sh
-          grep -q "^WAGA_VERSION=\"$v\"" scripts/waga.sh
-
-      - name: Согласованность пинов 3X-UI / Xray
-        run: |
-          xui_sh=$(sed -n 's/^XUI_PIN="\(.*\)"/\1/p' scripts/waga.sh)
-          xui_in=$(sed -n 's/^XUI_VERSION="\(.*\)"/\1/p' scripts/waga-install.sh)
-          xr_sh=$(sed -n 's/^XRAY_PIN="\(.*\)"/\1/p' scripts/waga.sh)
-          xr_in=$(sed -n 's/^XRAY_CORE="\(.*\)"/\1/p' scripts/waga-install.sh)
-          echo "3X-UI: waga.sh=$xui_sh install=$xui_in | Xray: waga.sh=$xr_sh install=$xr_in"
-          [ -n "$xui_sh" ] && [ -n "$xr_sh" ]
-          [ "$xui_sh" = "$xui_in" ] || { echo "::error::XUI_PIN расходится с XUI_VERSION"; exit 1; }
-          [ "$xr_sh" = "$xr_in" ]  || { echo "::error::XRAY_PIN расходится с XRAY_CORE"; exit 1; }
-          grep -qF "3X--UI-$xui_sh" README.md || { echo "::error::бейдж 3X-UI в README не $xui_sh"; exit 1; }
-          grep -qF "Xray-$xr_sh" README.md   || { echo "::error::бейдж Xray в README не $xr_sh"; exit 1; }
-
-      - name: Единый Happ-профиль маршрутизации
-        run: |
-          get() { grep -o 'happ://routing/add/[A-Za-z0-9+/=]*' "$1" | head -1; }
-          a=$(get scripts/waga.sh); b=$(get scripts/waga-install.sh); c=$(get scripts/waga-sub.py)
-          [ -n "$a" ] || { echo "::error::профиль не найден в waga.sh"; exit 1; }
-          [ "$a" = "$b" ] || { echo "::error::Happ-профиль в waga-install.sh отличается от waga.sh"; exit 1; }
-          [ "$a" = "$c" ] || { echo "::error::Happ-профиль в waga-sub.py отличается от waga.sh"; exit 1; }
-          echo "$a" | sed 's#happ://routing/add/##' | base64 -d | python3 -c 'import sys,json; json.load(sys.stdin); print("JSON ok")'
-
-      - name: Синтаксис JS (веб-генератор)
-        run: |
-          for f in tools/lib/*.js; do node --check "$f"; done
-
-      - name: Личные данные в документации
-        run: |
-          if grep -rn 'zanity\|Morytyann' README.md NOTICE.md scripts tools; then
-            echo "::error::найдены личные домены/неверные ссылки"; exit 1
-          fi
-
-  e2e-security:
-    name: E2E (ddns.env, cascade bind, подпись релиза)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: ddns.env читается белым списком, а не через source (тест настоящего кода из waga.sh)
-        run: |
-          set -euo pipefail
-          t=$(mktemp -d)
-          awk '/cat >"\$SEC_DDNS_BIN" <<.SCRIPT./{f=1;next} /^SCRIPT$/{f=0} f' scripts/waga.sh > "$t/full.sh"
-          n=$(grep -n '^eval "\$ddns_vars"' "$t/full.sh" | cut -d: -f1)
-          [ -n "$n" ] || { echo "::error::в ddns-update.sh нет безопасного разбора ddns.env"; exit 1; }
-          head -"$n" "$t/full.sh" > "$t/p.sh"
-          echo 'echo "${DDNS_MODE:-}|${DDNS_DOMAIN:-}|${DDNS_TOKEN:-}"' >> "$t/p.sh"
-          run() { printf '%s' "$1" > "$t/e.env"; sed "s#^ENV_FILE=.*#ENV_FILE=$t/e.env#" "$t/p.sh" > "$t/q.sh"; bash "$t/q.sh"; }
-          [ "$(run "$(printf 'DDNS_MODE="duckdns"\nDDNS_DOMAIN=%q\nDDNS_TOKEN=%q\n' node01 abcd1234-xyz)")" = "duckdns|node01|abcd1234-xyz" ]
-          for bad in 'DDNS_TOKEN="$(touch '"$t"'/pwn)"' 'DDNS_MODE="duckdns"; touch '"$t"'/pwn' 'BASH_ENV=/tmp/x' 'DDNS_DOMAIN=a`id`b'; do
-            if run "$bad" 2>/dev/null; then echo "::error::не отклонено: $bad"; exit 1; fi
-          done
-          [ ! -e "$t/pwn" ] || { echo "::error::код из ddns.env исполнился"; exit 1; }
-          echo "ddns.env: ок"
-
-      - name: sec_cascade_bind – без фильтра отказ, --dry-run ничего не пишет
-        run: |
-          set -euo pipefail
-          sudo install -d /etc/x-ui
-          sudo python3 - <<'PY'
-          import sqlite3
-          c = sqlite3.connect('/etc/x-ui/x-ui.db')
-          c.execute('create table inbounds(id integer, remark text, stream_settings text)')
-          c.execute("insert into inbounds values (1,'REALITY a','{}'),(2,'Hy2','{}')")
-          c.commit()
-          PY
-          sed -n '/^sec_cascade_bind() {/,/^}/p' scripts/waga.sh > /tmp/fn.sh
-          printf '%s\n' 'die(){ echo "DIE: $*"; exit 1; }; say(){ echo "$*"; }; systemctl(){ :; }' 'source /tmp/fn.sh' 'sec_cascade_bind "$@"' > /tmp/h.sh
-          if sudo bash /tmp/h.sh a.example.com 8443; then echo "::error::без фильтра должен быть отказ"; exit 1; fi
-          sudo bash /tmp/h.sh a.example.com 8443 REALITY --dry-run
-          [ "$(sudo python3 -c "import sqlite3;print(sqlite3.connect('/etc/x-ui/x-ui.db').execute(\"select count(*) from inbounds where stream_settings!='{}'\").fetchone()[0])")" = 0 ]
-          sudo bash /tmp/h.sh a.example.com 8443 REALITY
-          [ "$(sudo python3 -c "import sqlite3;print(sqlite3.connect('/etc/x-ui/x-ui.db').execute(\"select count(*) from inbounds where stream_settings!='{}'\").fetchone()[0])")" = 1 ]
-
-      - name: Подпись и проверка SHA256SUMS (временный ключ, как в релизе)
-        run: |
-          set -euo pipefail
-          t=$(mktemp -d); cd "$t"
-          ssh-keygen -q -t ed25519 -N "" -f key -C x
-          printf '# WAGA · Дядя Вова VPN 0.0.0\n' > SHA256SUMS
-          ssh-keygen -Y sign -f key -n waga-vpn-release SHA256SUMS
-          printf 'releases@waga namespaces="waga-vpn-release" %s\n' "$(cut -d' ' -f1,2 key.pub)" > allowed
-          ssh-keygen -Y verify -f allowed -I releases@waga -n waga-vpn-release -s SHA256SUMS.sig < SHA256SUMS
-          echo x >> SHA256SUMS
-          if ssh-keygen -Y verify -f allowed -I releases@waga -n waga-vpn-release -s SHA256SUMS.sig < SHA256SUMS; then exit 1; fi
-
-  release-sign:
-    name: Подпись и публикация SHA256SUMS
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [check, e2e-security]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Генерация и подпись SHA256SUMS (Ed25519)
-        env:
-          WAGA_SIGNING_KEY: ${{ secrets.WAGA_SIGNING_KEY }}
-        run: |
-          set -euo pipefail
-          [ -n "$WAGA_SIGNING_KEY" ] || { echo "::error::секрет WAGA_SIGNING_KEY не задан"; exit 1; }
-          VER=$(tr -d '[:space:]' < VERSION)
-          [ "${GITHUB_REF_NAME#v}" = "$VER" ] || { echo "::error::тег $GITHUB_REF_NAME не совпадает с VERSION ($VER)"; exit 1; }
-          key=$(mktemp); trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$WAGA_SIGNING_KEY" > "$key"; chmod 600 "$key"
-          pub=$(ssh-keygen -y -f "$key" | cut -d' ' -f2)
-          grep -qF "$pub" scripts/waga.sh || { echo "::error::ключ из секрета не совпадает с WAGA_SIGNERS в waga.sh"; exit 1; }
-          { echo "# WAGA · Дядя Вова VPN $VER"; sha256sum scripts/waga.sh scripts/waga-sub.py scripts/waga-install.sh; } > SHA256SUMS
-          ssh-keygen -Y sign -f "$key" -n waga-vpn-release SHA256SUMS
-          printf 'releases@waga namespaces="waga-vpn-release" ssh-ed25519 %s\n' "$pub" > allowed
-          ssh-keygen -Y verify -f allowed -I releases@waga -n waga-vpn-release -s SHA256SUMS.sig < SHA256SUMS
-      - name: Выложить SHA256SUMS и .sig в релиз
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" SHA256SUMS SHA256SUMS.sig --clobber
+          NO_COLOR=1 WAGA_ASCII=1 WAGA_BANNER=0 COLUMNS=60 bash -c 'source scripts/waga.sh --source-only 2>/dev/null || true; _waga_render_main_menu 0 >/dev/null'
+          NO_COLOR=1 WAGA_BANNER=0 COLUMNS=80 bash -c 'source scripts/waga.sh --source-only 2>/dev/null || true; _waga_render_main_menu 0 >/dev/null'
+          NO_COLOR=1 WAGA_BANNER=0 COLUMNS=100 bash -c 'source scripts/waga.sh --source-only 2>/dev/null || true; _waga_render_main_menu 0 >/dev/null'

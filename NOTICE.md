@@ -1,13 +1,15 @@
-# Сторонние компоненты
+# Сторонние компоненты и уведомления (NOTICE)
 
-WAGA распространяется по лицензии MIT (см. [LICENSE](LICENSE)) и скачивает при установке следующие компоненты:
+Проект **WAGA · Дядя Вова VPN** распространяется как набор сценариев автоматизации и использует/устанавливает следующие сторонние программные компоненты с открытым исходным кодом и сервисы:
 
-| Компонент | Лицензия | Источник |
-|---|---|---|
-| [3X-UI](https://github.com/MHSanaei/3x-ui) | GPL-3.0 | GitHub Releases |
-| [Xray-core](https://github.com/XTLS/Xray-core) | MPL-2.0 | GitHub Releases |
-| [mtg](https://github.com/9seconds/mtg) | MIT | В составе 3X-UI |
-| [acme.sh](https://github.com/acmesh-official/acme.sh) | GPL-3.0 | Установщик 3X-UI |
-| [nginx](https://github.com/nginx/nginx) | BSD-2-Clause | Пакет ОС (`apt`) |
-| [jq](https://github.com/jqlang/jq) | MIT | Пакет ОС (`apt`) |
-| [ufw](https://launchpad.net/ufw) | GPL-3.0 | Пакет ОС (`apt`) |
+- **3X-UI** (`MHSanaei/3x-ui`) — панель управления Xray (лицензия GPL-3.0).
+- **Xray-core** (`XTLS/Xray-core`) — сетевое прокси-ядро VLESS / REALITY / XHTTP (лицензия MPL-2.0).
+- **Hysteria 2** (`apernet/hysteria`) — UDP-прокси с маскировкой (лицензия MIT).
+- **AmneziaWG** (`amnezia-vpn/amneziawg-go` / `amneziawg-tools`) — обфусцированный протокол на базе WireGuard (лицензия MIT / GPL-2.0).
+- **Cloudflare WARP / wgcf** — опциональный исходящий интерфейс через сеть Cloudflare WARP.
+- **Nginx** — веб-сервер и обратный прокси для SNI/подписок (лицензия 2-clause BSD).
+- **Fail2ban** — защита от брутфорса SSH и Nginx (лицензия GPL-2.0).
+- **socat** — ретранслятор TCP/UDP-трафика для каскадных мостов между VPS (лицензия GPL-2.0).
+- **qrencode** — генерация QR-кодов для ссылок подписки в терминале (лицензия LGPL-2.1).
+- **PyYAML (`python3-yaml`)** — разбор правил маршрутизации `rules.yaml` в `waga-sub` (лицензия MIT).
+- **RoscomVPN routing lists** — базовые списки маршрутизации для клиентов Happ и Incy.
