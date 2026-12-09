@@ -3,8 +3,14 @@ set -Eeuo pipefail
 [[ "${1:-}" == "--source-only" ]] && { return 0 2>/dev/null || exit 0; }
 
 WAGA_REPO="${WAGA_REPO:-lvl853137-bot/3X-UI_Waga}"
-WAGA_REF="${WAGA_REF:-main}"
-WAGA_RAW_BASE="${WAGA_RAW_BASE:-https://raw.githubusercontent.com/${WAGA_REPO}/${WAGA_REF}}"
+WAGA_RELEASE_TAG="${WAGA_RELEASE_TAG:-latest}"
+if [[ -z "${WAGA_RAW_BASE:-}" ]]; then
+  if [[ "$WAGA_RELEASE_TAG" == "latest" ]]; then
+    WAGA_RAW_BASE="https://github.com/${WAGA_REPO}/releases/latest/download"
+  else
+    WAGA_RAW_BASE="https://github.com/${WAGA_REPO}/releases/download/${WAGA_RELEASE_TAG}"
+  fi
+fi
 WAGA_PINNED_SIGNERS_DEFAULT='waga-release@3x-ui-waga ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIkTEyhu1783GyWx++i4Fh3/lppN4b7GtAOLEV3JdM1M'
 
 MANDATORY_FILES=(
@@ -30,8 +36,11 @@ waga_install_verify_stage() {
   command -v ssh-keygen >/dev/null 2>&1 || die "Требуется ssh-keygen (OpenSSH) для проверки подписи Ed25519."
   command -v sha256sum >/dev/null 2>&1 || die "Требуется sha256sum."
 
-  local signers_tmp
+  local clean_sums signers_tmp
+  clean_sums=$(mktemp /tmp/waga_install_sums.XXXXXX)
   signers_tmp=$(mktemp /tmp/waga_install_signers.XXXXXX)
+  tr -d '\r' <"$sums_file" >"$clean_sums"
+
   if [[ -f /etc/waga/allowed_signers ]]; then
     cp -f /etc/waga/allowed_signers "$signers_tmp"
   else
@@ -41,18 +50,22 @@ waga_install_verify_stage() {
 
   local signer_id="${WAGA_SIGNER_IDENTITY:-waga-release@3x-ui-waga}"
   if ! ssh-keygen -Y verify -f "$signers_tmp" -I "$signer_id" -n "waga-release" -s "$sig_file" <"$sums_file" >/dev/null 2>&1; then
-    rm -f "$signers_tmp"
+    rm -f "$signers_tmp" "$clean_sums"
     die "Цифровая подпись Ed25519 SHA256SUMS.sig не прошла проверку!"
   fi
   rm -f "$signers_tmp"
 
   local rel
   for rel in "${MANDATORY_FILES[@]}"; do
-    [[ -f "${stage_dir}/${rel}" ]] || die "Отсутствует обязательный файл релиза: ${rel}"
-    grep -Eq "^[0-9a-f]{64}[[:space:]]+${rel}$" "$sums_file" || die "Файл ${rel} не зафиксирован в SHA256SUMS."
+    [[ -f "${stage_dir}/${rel}" ]] || { rm -f "$clean_sums"; die "Отсутствует обязательный файл релиза: ${rel}"; }
+    grep -Eq "^[0-9a-f]{64}[[:space:]]+${rel}$" "$clean_sums" || { rm -f "$clean_sums"; die "Файл ${rel} не зафиксирован в SHA256SUMS."; }
   done
 
-  (cd "$stage_dir" && sha256sum -c "$sums_file" >/dev/null 2>&1) || die "Контрольная сумма SHA-256 не совпадает с SHA256SUMS!"
+  if ! (cd "$stage_dir" && sha256sum -c "$clean_sums" >/dev/null 2>&1); then
+    rm -f "$clean_sums"
+    die "Контрольная сумма SHA-256 не совпадает с SHA256SUMS!"
+  fi
+  rm -f "$clean_sums"
 }
 
 waga_install_init_security() {
@@ -102,8 +115,8 @@ main() {
   if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
     cat <<'HELP'
 Использование: waga-install.sh [--local-dir <dir>]
-  Без аргументов скачивает подписанный релиз WAGA, проверяет Ed25519 и SHA256SUMS
-  и устанавливает компоненты в /usr/local/bin и /usr/local/share/waga.
+  Без аргументов скачивает подписанный релиз WAGA из GitHub Releases,
+  проверяет Ed25519 и SHA256SUMS и устанавливает компоненты в /usr/local/bin и /usr/local/share/waga.
 HELP
     return 0
   fi
@@ -124,9 +137,12 @@ HELP
   curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${WAGA_RAW_BASE}/SHA256SUMS" -o "${stage_dir}/SHA256SUMS"
   curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${WAGA_RAW_BASE}/SHA256SUMS.sig" -o "${stage_dir}/SHA256SUMS.sig"
 
-  local rel
+  local rel base_name
   for rel in "${MANDATORY_FILES[@]}"; do
-    curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${WAGA_RAW_BASE}/${rel}" -o "${stage_dir}/${rel}"
+    base_name="$(basename "$rel")"
+    if ! curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${WAGA_RAW_BASE}/${base_name}" -o "${stage_dir}/${rel}" 2>/dev/null; then
+      curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${WAGA_RAW_BASE}/${rel}" -o "${stage_dir}/${rel}"
+    fi
   done
 
   waga_install_deploy_from_dir "$stage_dir"

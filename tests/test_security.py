@@ -192,3 +192,45 @@ def test_patch0015_sentinel_antiloop_and_hashes(tmp_path):
         res = subprocess.run([bash_exe, "-c", script], capture_output=True, text=True, check=True)
         assert "ANTILOOP_OK" in res.stdout
 
+def test_v162_release_fixes():
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.6.2"
+    assert not (ROOT / "ci (1).yml").exists(), "Duplicate ci (1).yml in repo root must be removed"
+
+    install_txt = (ROOT / "scripts" / "waga-install.sh").read_text(encoding="utf-8")
+    assert "releases/latest/download" in install_txt
+    assert "releases/download/" in install_txt
+
+    sentinel_txt = (ROOT / "scripts" / "lib" / "sentinel.sh").read_text(encoding="utf-8")
+    assert "grep -i xray || true" in sentinel_txt
+
+    waga_txt = (ROOT / "scripts" / "waga.sh").read_text(encoding="utf-8")
+    assert "_waga_tg_backup_verify()" in waga_txt
+    assert "_waga_render_main_menu()" in waga_txt
+
+    bash_exe = None
+    for cand in (
+        shutil.which("bash"),
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files\Git\usr\bin\bash.exe",
+    ):
+        if cand and Path(cand).exists() and "system32" not in cand.lower():
+            bash_exe = cand
+            break
+    if bash_exe:
+        for cols in (60, 80, 100):
+            env = dict(os.environ, NO_COLOR="1", WAGA_ASCII="1", WAGA_BANNER="0", COLUMNS=str(cols))
+            res = subprocess.run(
+                [bash_exe, "-ec", "source scripts/waga.sh --source-only; _waga_render_main_menu 0"],
+                cwd=str(ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            assert "WAGA v1.6.2" in res.stdout
+

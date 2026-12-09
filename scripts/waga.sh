@@ -11,10 +11,44 @@ waga_ref_raw() { echo "${WAGA_REF:-main}"; }
 [ -n "${BASH_VERSION:-}" ] || { echo "Запустите через bash, а не через sh." >&2; exit 1; }
 
 set -Eeuo pipefail
+_waga_render_main_menu() {
+  local selected="${1:-0}"
+  local cols="${COLUMNS:-80}"
+  local ver="${WAGA_VERSION:-1.6.2}"
+  local items=(
+    "1) Пользователи (добавить / список / ссылки / лимиты)"
+    "2) Сеть и SNI (REALITY / XHTTP / ротация SNI / порты)"
+    "3) Подписки и QR (waga-sub / шаблоны / приложения)"
+    "4) Безопасность и бэкапы (AES-256-GCM / Telegram / Sentinel)"
+    "5) Диагностика и обновление (doctor / fix / update)"
+    "0) Выход"
+  )
+  local width=$(( cols < 60 ? 58 : (cols > 96 ? 94 : cols - 2) ))
+  local border
+  printf -v border '%*s' "$width" ''
+  border=${border// /-}
+  printf '+%s+
+' "$border"
+  printf '| WAGA v%s · Main Menu (active=%s, cols=%s)
+' "$ver" "$selected" "$cols"
+  printf '+%s+
+' "$border"
+  local idx=0 item mark
+  for item in "${items[@]}"; do
+    mark=" "
+    [[ "$idx" == "$selected" ]] && mark=">"
+    printf '| %s %s
+' "$mark" "$item"
+    idx=$((idx + 1))
+  done
+  printf '+%s+
+' "$border"
+}
+
 [[ "${1:-}" == "--source-only" ]] && { return 0 2>/dev/null || exit 0; }
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.6.0"
+WAGA_VERSION="1.6.2"
 WAGA_RAW="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 # Файлы новой версии берём из её тега, а не из меняющейся ветки main.
 waga_rel_dl() { echo "https://github.com/lvl853137-bot/3X-UI_Waga/releases/download/v$1"; }
@@ -5857,6 +5891,10 @@ if [[ -f /etc/x-ui/x-ui.db ]]; then
 fi
 [[ -d /etc/waga ]] && cp -a /etc/waga "$tmp/snap/etc/"
 [[ -d /etc/waga-sub ]] && cp -a /etc/waga-sub "$tmp/snap/etc/"
+[[ -f /root/waga.txt ]] && { mkdir -p "$tmp/snap/root"; cp -a /root/waga.txt "$tmp/snap/root/"; }
+umask 077
+[[ -f /root/waga.txt ]] && { mkdir -p "$tmp/snap/root"; cp -a /root/waga.txt "$tmp/snap/root/"; }
+umask 077
 tar -czf "$tmp/payload.tar.gz" -C "$tmp/snap" .
 python3 /usr/local/share/waga/tools/backup_crypto.py encrypt -i "$tmp/payload.tar.gz" -o "$arc" -k "$KEY_FILE"
 python3 /usr/local/share/waga/tools/backup_crypto.py verify -i "$arc" -k "$KEY_FILE"
@@ -6186,72 +6224,6 @@ _waga_confirm_word() {
   [[ "$ans" == "$word" ]]
 }
 
-_waga_render_main_menu() {
-  local show_banner="${1:-1}"
-  local cur_ver="${WAGA_VERSION:-1.6.0}"
-  local latest_ver
-  latest_ver=$(_waga_get_latest_ver)
-
-  local c_reset="" c_bold="" c_dim="" c_cyan="" c_green="" c_yellow="" c_red=""
-  if _waga_use_color; then
-    c_reset="\033[0m"; c_bold="\033[1m"; c_dim="\033[90m"
-    c_cyan="\033[36m"; c_green="\033[32m"; c_yellow="\033[33m"; c_red="\033[31m"
-  fi
-
-  _waga_is_tty && clear
-
-  local rows
-  rows=$(_waga_rows)
-  if [[ "$show_banner" == "1" && "${WAGA_BANNER:-1}" != "0" ]] && (( rows >= 35 )) && _waga_is_tty; then
-    printf '%b' "$c_cyan"
-    cat <<'BANNER'
-  ██╗    ██╗ █████╗  ██████╗  █████╗
-  ██║    ██║██╔══██╗██╔════╝ ██╔══██╗
-  ██║ █╗ ██║███████║██║  ███╗███████║
-  ██║███╗██║██╔══██║██║   ██║██╔══██║
-  ╚███╔███╔╝██║  ██║╚██████╔╝██║  ██║
-   ╚══╝╚══╝ ╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═╝
-BANNER
-    printf '%b' "$c_reset"
-  fi
-
-  local upd_badge=""
-  local upd_item_hint="${c_dim}проверка актуальной версии${c_reset}"
-  if [[ -n "$latest_ver" && "$latest_ver" != "$cur_ver" ]]; then
-    upd_badge="   ${c_yellow}↑ доступна ${latest_ver}${c_reset}"
-    upd_item_hint="${c_yellow}↑ ${latest_ver} доступна${c_reset}"
-  fi
-
-  _waga_box_top
-  _waga_box_line "${c_bold}WAGA · Дядя Вова VPN v${cur_ver}${c_reset}${upd_badge}"
-  _waga_box_bot
-  waga_status
-  _waga_hr
-
-  local auto_st="выкл"
-  systemctl is-active --quiet waga-update.timer 2>/dev/null && auto_st="${c_green}вкл${c_reset}"
-
-  printf '\n  %bУПРАВЛЕНИЕ%b\n' "$c_bold" "$c_reset"
-  printf '  %2s  %-22s %b%s%b\n' "1" "Пользователи" "$c_dim" "добавить, ссылки, лимиты, импорт БД" "$c_reset"
-  printf '  %2s  %-22s %b%s%b\n' "2" "Протоколы" "$c_dim" "порты, SNI, Gemini, WARP, XHTTP" "$c_reset"
-  printf '  %2s  %-22s %b%s%b\n' "3" "Мониторинг" "$c_dim" "тест скорости, ресурсы, онлайн" "$c_reset"
-  printf '  %2s  %-22s %b%s%b\n' "4" "Защита" "$c_dim" "Fail2ban, BBR, 2FA, каскад, бэкап TG" "$c_reset"
-
-  printf '\n  %bОБСЛУЖИВАНИЕ%b\n' "$c_bold" "$c_reset"
-  printf '  %2s  %-22s %b\n' "5" "Обновить waga" "$upd_item_hint"
-  printf '  %2s  %-22s %b%s%b\n' "6" "Обновить 3X-UI" "$c_dim" "проверенная версия с сохранением" "$c_reset"
-  printf '  %2s  %-22s %b\n' "7" "Автообновление" "$auto_st"
-  printf '  %2s  %-22s %b%s%b\n' "8" "Резервная копия" "$c_dim" "архив базы, ключей и настроек" "$c_reset"
-  printf '  %2s  %-22s\n' "9" "Версии компонентов"
-
-  printf '\n  %bСИСТЕМА%b\n' "$c_bold" "$c_reset"
-  printf '  %2s  %-22s %b%s%b\n' "10" "Меню x-ui" "$c_dim" "оригинальное консольное меню" "$c_reset"
-  printf '  %b%2s  %-22s ⚠ полная очистка с бэкапом%b\n' "$c_red" "11" "Удалить WAGA" "$c_reset"
-  printf '  %2s  %-22s\n\n' "0" "Выход"
-
-  _waga_hr
-  printf ' %bГлавное%b  ·  Пункт [0-11]  ·  ? справка  ·  q выход\n' "$c_dim" "$c_reset"
-}
 
 
 # ==============================================================================
@@ -6369,6 +6341,15 @@ _waga_verify_required_files() {
     (cd "$target_dir" && awk 'NR==FNR{req[$0]=1; next} {f=$2; sub(/^\.\//,"",f); if (f in req) print}' \
       <(printf '%s\n' "$@") "$sums_file" | sha256sum -c -)
 }
+
+
+
+
+
+
+
+
+
 
 
 
@@ -6753,7 +6734,7 @@ waga_verify_or_rollback() {
 
 # --- Bundled lib: sentinel.sh ---
 # ==============================================================================
-# WAGA Module: 4-Level Sentinel Health Engine & Anti-Loop Self-Healing (v1.6.1)
+# WAGA Module: 4-Level Sentinel Health Engine & Anti-Loop Self-Healing (v1.6.2)
 # ==============================================================================
 
 WAGA_SENTINEL_STATE_DIR="${WAGA_SENTINEL_STATE_DIR:-/var/lib/waga/sentinel}"
@@ -6806,7 +6787,9 @@ _waga_sentinel_update_sub_nodes() {
   : >"$dead_file"
   [[ -f "$WAGA_SUB_NODES_CONF" ]] || return 0
   local host port label
-  while IFS='|' read -r host port label; do
+  while IFS='|' read -r host port label || [[ -n "${host:-}" ]]; do
+    host="${host//$''/}"
+    port="${port//$''/}"
     [[ -z "$host" || "$host" == \#* ]] && continue
     port="${port:-443}"
     if ! timeout 4 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null; then
@@ -6890,10 +6873,10 @@ waga_sentinel_run() {
   if (( need_nginx == 1 && nginx_proc == 0 )); then issues+=("nginx_down"); l1_ok=0; fi
   if (( need_sub == 1 && sub_proc == 0 )); then issues+=("waga-sub_down"); l1_ok=0; fi
 
-  # --- Level 2: Local Socket & Loopback Port Probes ---
+  # --- Level 2: Local Socket & Loopback Port Probes (pipefail-safe) ---
   if (( xray_proc == 1 )); then
     local listen_ports
-    listen_ports=$(ss -H -tlnp 2>/dev/null | grep -i xray | awk '{print $4}' | sed -E 's/.*:([0-9]+)$//' | sort -u)
+    listen_ports=$({ ss -H -tlnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
     if [[ -z "$listen_ports" ]]; then
       issues+=("xray_no_ports")
       l2_ok=0
@@ -6939,8 +6922,7 @@ waga_sentinel_run() {
   fi
 
   if [[ "$mode" == "--json" ]]; then
-    printf '{"ok":%s,"L1_procs":%d,"L2_ports":%d,"L3_external":%d,"L4_integrity":%d,"xui":%d,"xray":%d,"nginx":%d,"waga_sub":%d,"issues":"%s"}
-'       "$([[ ${#issues[@]} -eq 0 ]] && echo true || echo false)"       "$l1_ok" "$l2_ok" "$l3_ok" "$l4_ok"       "$xui_proc" "$xray_proc" "$nginx_proc" "$sub_proc"       "${issues[*]:-none}"
+    printf '{"ok":%s,"L1_procs":%d,"L2_ports":%d,"L3_external":%d,"L4_integrity":%d,"xui":%d,"xray":%d,"nginx":%d,"waga_sub":%d,"issues":"%s"}\n'       "$([[ ${#issues[@]} -eq 0 ]] && echo true || echo false)"       "$l1_ok" "$l2_ok" "$l3_ok" "$l4_ok"       "$xui_proc" "$xray_proc" "$nginx_proc" "$sub_proc"       "${issues[*]:-none}"
     return 0
   fi
 

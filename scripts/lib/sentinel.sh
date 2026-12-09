@@ -1,5 +1,5 @@
 # ==============================================================================
-# WAGA Module: 4-Level Sentinel Health Engine & Anti-Loop Self-Healing (v1.6.1)
+# WAGA Module: 4-Level Sentinel Health Engine & Anti-Loop Self-Healing (v1.6.2)
 # ==============================================================================
 
 WAGA_SENTINEL_STATE_DIR="${WAGA_SENTINEL_STATE_DIR:-/var/lib/waga/sentinel}"
@@ -52,7 +52,9 @@ _waga_sentinel_update_sub_nodes() {
   : >"$dead_file"
   [[ -f "$WAGA_SUB_NODES_CONF" ]] || return 0
   local host port label
-  while IFS='|' read -r host port label; do
+  while IFS='|' read -r host port label || [[ -n "${host:-}" ]]; do
+    host="${host//$''/}"
+    port="${port//$''/}"
     [[ -z "$host" || "$host" == \#* ]] && continue
     port="${port:-443}"
     if ! timeout 4 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null; then
@@ -136,10 +138,10 @@ waga_sentinel_run() {
   if (( need_nginx == 1 && nginx_proc == 0 )); then issues+=("nginx_down"); l1_ok=0; fi
   if (( need_sub == 1 && sub_proc == 0 )); then issues+=("waga-sub_down"); l1_ok=0; fi
 
-  # --- Level 2: Local Socket & Loopback Port Probes ---
+  # --- Level 2: Local Socket & Loopback Port Probes (pipefail-safe) ---
   if (( xray_proc == 1 )); then
     local listen_ports
-    listen_ports=$(ss -H -tlnp 2>/dev/null | grep -i xray | awk '{print $4}' | sed -E 's/.*:([0-9]+)$//' | sort -u)
+    listen_ports=$({ ss -H -tlnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
     if [[ -z "$listen_ports" ]]; then
       issues+=("xray_no_ports")
       l2_ok=0
@@ -185,8 +187,7 @@ waga_sentinel_run() {
   fi
 
   if [[ "$mode" == "--json" ]]; then
-    printf '{"ok":%s,"L1_procs":%d,"L2_ports":%d,"L3_external":%d,"L4_integrity":%d,"xui":%d,"xray":%d,"nginx":%d,"waga_sub":%d,"issues":"%s"}
-'       "$([[ ${#issues[@]} -eq 0 ]] && echo true || echo false)"       "$l1_ok" "$l2_ok" "$l3_ok" "$l4_ok"       "$xui_proc" "$xray_proc" "$nginx_proc" "$sub_proc"       "${issues[*]:-none}"
+    printf '{"ok":%s,"L1_procs":%d,"L2_ports":%d,"L3_external":%d,"L4_integrity":%d,"xui":%d,"xray":%d,"nginx":%d,"waga_sub":%d,"issues":"%s"}\n'       "$([[ ${#issues[@]} -eq 0 ]] && echo true || echo false)"       "$l1_ok" "$l2_ok" "$l3_ok" "$l4_ok"       "$xui_proc" "$xray_proc" "$nginx_proc" "$sub_proc"       "${issues[*]:-none}"
     return 0
   fi
 

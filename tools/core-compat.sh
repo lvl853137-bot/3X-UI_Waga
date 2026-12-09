@@ -5,13 +5,30 @@ set -Eeuo pipefail
 WORK_DIR=$(mktemp -d /tmp/waga-compat-XXXXXX)
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-TEST_PORT=$(( 49152 + (RANDOM % 10000) ))
-XRAY_BIN="${1:-/usr/local/x-ui/bin/xray-linux-amd64}"
+XRAY_BIN="${1:-}"
+if [[ -z "$XRAY_BIN" ]]; then
+  for cand in /usr/local/x-ui/bin/xray-linux-amd64 /usr/local/x-ui/bin/xray-linux-arm64 "$(command -v xray 2>/dev/null || true)"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then
+      XRAY_BIN="$cand"
+      break
+    fi
+  done
+fi
 
-if [[ ! -x "$XRAY_BIN" ]]; then
+if [[ -z "$XRAY_BIN" || ! -x "$XRAY_BIN" ]]; then
   echo '{"ok":false,"error":"xray_binary_not_found"}'
   exit 1
 fi
+
+TEST_PORT=0
+for _ in 1 2 3 4 5; do
+  cand_port=$(( 49152 + (RANDOM % 10000) ))
+  if ! ss -H -tln 2>/dev/null | awk '{print $4}' | grep -qE "(:|\])${cand_port}$"; then
+    TEST_PORT=$cand_port
+    break
+  fi
+done
+(( TEST_PORT > 0 )) || TEST_PORT=54321
 
 cat >"$WORK_DIR/config.json" <<EOF
 {

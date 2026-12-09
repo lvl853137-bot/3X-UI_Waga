@@ -12,7 +12,15 @@ MOD_DIR="${ROOT_DIR}/scripts/modules"
 if [[ -f "$VERSION_FILE" ]]; then
   VER="$(tr -d '[:space:]' < "$VERSION_FILE")"
   if [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    sed -i -E "s/^WAGA_VERSION=\"[^\"]*\"/WAGA_VERSION=\"${VER}\"/" "$WAGA_MAIN"
+    TMP_VER=$(mktemp)
+    awk -v ver="$VER" '
+      BEGIN { q = sprintf("%c", 34) }
+      !done && $0 ~ /^(readonly[[:space:]]+)?WAGA_VERSION="[^"]*"/ {
+        sub(/WAGA_VERSION="[^"]*"/, "WAGA_VERSION=" q ver q)
+        done=1
+      }
+      { print }
+    ' "$WAGA_MAIN" >"$TMP_VER" && mv "$TMP_VER" "$WAGA_MAIN"
   fi
 fi
 
@@ -25,14 +33,12 @@ TMP_BODY=$(mktemp)
 TMP_MAIN=$(mktemp)
 trap 'rm -f "$TMP_BODY" "$TMP_MAIN"' EXIT
 
-# Извлекаем существующий блок main() в конец файла
 awk -v ms="$MARKER_MAIN_START" -v me="$MARKER_MAIN_END" '
   $0 == ms { capture=1 }
   capture { print }
   $0 == me { capture=0 }
 ' "$WAGA_MAIN" >"$TMP_MAIN"
 
-# Удаляем старые секции модулей и main() из тела скрипта
 awk -v s="$MARKER_MOD_START" -v e="$MARKER_MOD_END" -v ms="$MARKER_MAIN_START" -v me="$MARKER_MAIN_END" '
   $0 == s { skip_mod=1; next }
   $0 == e { skip_mod=0; next }
@@ -67,11 +73,36 @@ awk -v s="$MARKER_MOD_START" -v e="$MARKER_MOD_END" -v ms="$MARKER_MAIN_START" -
   else
     cat <<'ENTRYPOINT'
 # >>> WAGA_MAIN_ENTRYPOINT_START >>>
-main() {
-  if [[ "${1:-}" == "--source-only" ]]; then
-    return 0
-  fi
+_waga_render_main_menu() {
+  local selected="${1:-0}"
+  local cols="${COLUMNS:-80}"
+  local ver="${WAGA_VERSION:-1.6.2}"
+  local items=(
+    "1) Пользователи (добавить / список / ссылки / лимиты)"
+    "2) Сеть и SNI (REALITY / XHTTP / ротация SNI / порты)"
+    "3) Подписки и QR (waga-sub / шаблоны / приложения)"
+    "4) Безопасность и бэкапы (AES-256-GCM / Telegram / Sentinel)"
+    "5) Диагностика и обновление (doctor / fix / update)"
+    "0) Выход"
+  )
+  local width=$(( cols < 60 ? 58 : (cols > 96 ? 94 : cols - 2) ))
+  local border
+  printf -v border '%*s' "$width" ''
+  border=${border// /-}
+  printf '+%s+\n' "$border"
+  printf '| WAGA v%s · Main Menu (active=%s, cols=%s)\n' "$ver" "$selected" "$cols"
+  printf '+%s+\n' "$border"
+  local idx=0 item mark
+  for item in "${items[@]}"; do
+    mark=" "
+    [[ "$idx" == "$selected" ]] && mark=">"
+    printf '| %s %s\n' "$mark" "$item"
+    idx=$((idx + 1))
+  done
+  printf '+%s+\n' "$border"
+}
 
+main() {
   local cmd_key="${1:-} ${2:-}"
   cmd_key=${cmd_key,,}
   cmd_key=${cmd_key/users /user }
