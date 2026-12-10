@@ -141,7 +141,7 @@ def test_patch0015_sentinel_antiloop_and_hashes(tmp_path):
         for line in (ROOT / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    assert len(sums_lines) == 8
+    assert len(sums_lines) == 9
     for line in sums_lines:
         expected_hash, rel_path = line.split("  ", 1)
         actual_hash = hashlib.sha256((ROOT / rel_path).read_bytes()).hexdigest()

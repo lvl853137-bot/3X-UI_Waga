@@ -44,7 +44,7 @@ waga_check_not_downgrade() {
 
 waga_prepare_allowed_signers() {
   local out_file="$1"
-  _waga_sync_allowed_signers /etc/waga/allowed_signers 2>/dev/null || true
+  # WAGA_KEY_ROTATION_TRANSITIONAL_V166: сначала проверяем переходный релиз текущим+старым ключом во временном файле
   if [[ -f /etc/waga/allowed_signers ]]; then
     local owner perms
     owner=$(stat -c '%u:%g' /etc/waga/allowed_signers 2>/dev/null || echo "0:0")

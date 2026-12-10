@@ -152,3 +152,16 @@ HELP
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   main "$@"
 fi
+# WAGA_INSTALL_V166: подготовка каталога Sentinel dead_nodes.list и установка waga_bot.py
+_waga_install_v166_extras() {
+  local src_root="${1:-.}"
+  install -d -m 0755 /var/lib/waga/sentinel
+  if [[ ! -f /var/lib/waga/sentinel/dead_nodes.list ]]; then
+    : > /var/lib/waga/sentinel/dead_nodes.list
+    chmod 0644 /var/lib/waga/sentinel/dead_nodes.list
+  fi
+  if [[ -f "${src_root}/tools/waga_bot.py" ]]; then
+    install -d -m 0755 /usr/local/share/waga/tools
+    install -m 0644 "${src_root}/tools/waga_bot.py" /usr/local/share/waga/tools/waga_bot.py
+  fi
+}

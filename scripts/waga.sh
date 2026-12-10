@@ -49,7 +49,7 @@ _waga_render_main_menu() {
 # [v1.6.3] deferred --source-only exit until EOF after all functions are loaded
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.6.5"
+WAGA_VERSION="1.6.6"
 
 # >>> WAGA_VERIFIED_RELEASE_V163_START >>>
 WAGA_SIG_NS="waga-release"
@@ -6887,6 +6887,91 @@ waga_verify_or_rollback() {
   fi
   return 1
 }
+# WAGA_SAFE_UPDATE_V166: SQLite Online Backup API + строгая проверка архива checkpoint + верификация служб при rollback
+_waga_sqlite_online_snapshot() {
+  local src_db="${1:-/etc/x-ui/x-ui.db}"
+  local dst_db="${2:-}"
+  [[ -f "$src_db" && -n "$dst_db" ]] || return 1
+  python3 - "$src_db" "$dst_db" <<'PY'
+import sqlite3, sys
+src = sqlite3.connect(sys.argv[1], timeout=15.0)
+dst = sqlite3.connect(sys.argv[2])
+try:
+    src.backup(dst)
+finally:
+    dst.close()
+    src.close()
+PY
+}
+
+waga_create_update_checkpoint() {
+  local label="${1:-update}"
+  local ckpt_root="/var/backups/waga/checkpoints"
+  local ts ckpt_dir archive
+  ts="$(date +%Y%m%d-%H%M%S)"
+  ckpt_dir="${ckpt_root}/${label}-${ts}"
+  archive="${ckpt_dir}/checkpoint.tar.gz"
+  mkdir -p "$ckpt_dir"
+  chmod 700 "$ckpt_root" "$ckpt_dir"
+
+  local items=()
+  if [[ -f /etc/x-ui/x-ui.db ]]; then
+    _waga_sqlite_online_snapshot /etc/x-ui/x-ui.db "${ckpt_dir}/x-ui.db" || return 1
+    items+=("${ckpt_dir}/x-ui.db")
+  fi
+  [[ -x /usr/local/bin/waga ]] && items+=("/usr/local/bin/waga")
+  [[ -d /usr/local/lib/waga-sub ]] && items+=("/usr/local/lib/waga-sub")
+  [[ -d /usr/local/share/waga ]] && items+=("/usr/local/share/waga")
+  [[ -d /etc/waga ]] && items+=("/etc/waga")
+
+  (( ${#items[@]} > 0 )) || return 1
+  tar -czf "$archive" "${items[@]}" || return 1
+  tar -tzf "$archive" >/dev/null || return 1
+  printf '%s\n' "$ckpt_dir"
+}
+
+waga_verify_or_rollback() {
+  local ckpt_dir="${1:-}"
+  local ok=0
+
+  if [[ -x /usr/local/bin/waga ]]; then
+    bash -n /usr/local/bin/waga || ok=1
+  fi
+  if systemctl is-enabled --quiet x-ui 2>/dev/null; then
+    systemctl is-active --quiet x-ui || ok=1
+  fi
+  if systemctl is-enabled --quiet waga-sub 2>/dev/null; then
+    systemctl is-active --quiet waga-sub || ok=1
+  fi
+
+  if (( ok == 0 )); then
+    return 0
+  fi
+
+  printf '[!] Обнаружен сбой после обновления — запускаю откат из %s...\n' "$ckpt_dir" >&2
+  [[ -n "$ckpt_dir" && -f "${ckpt_dir}/checkpoint.tar.gz" ]] || return 1
+  tar -tzf "${ckpt_dir}/checkpoint.tar.gz" >/dev/null || return 1
+  tar -xzf "${ckpt_dir}/checkpoint.tar.gz" -C / || return 1
+
+  if [[ -f "${ckpt_dir}/x-ui.db" ]]; then
+    systemctl stop x-ui 2>/dev/null || true
+    rm -f /etc/x-ui/x-ui.db-wal /etc/x-ui/x-ui.db-shm
+    cp -f "${ckpt_dir}/x-ui.db" /etc/x-ui/x-ui.db
+    chmod 600 /etc/x-ui/x-ui.db
+  fi
+
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl restart x-ui 2>/dev/null || true
+  systemctl restart waga-sub 2>/dev/null || true
+  systemctl is-enabled --quiet waga-bot 2>/dev/null && systemctl restart waga-bot 2>/dev/null || true
+
+  if systemctl is-enabled --quiet x-ui 2>/dev/null && ! systemctl is-active --quiet x-ui; then
+    printf '[!] КРИТИЧНО: x-ui не запустился даже после отката!\n' >&2
+    return 1
+  fi
+  printf '[+] Откат успешно завершён, службы восстановлены.\n' >&2
+  return 1
+}
 
 # --- Bundled lib: sentinel.sh ---
 # ==============================================================================
@@ -7567,7 +7652,7 @@ waga_check_not_downgrade() {
 
 waga_prepare_allowed_signers() {
   local out_file="$1"
-  _waga_sync_allowed_signers /etc/waga/allowed_signers 2>/dev/null || true
+  # WAGA_KEY_ROTATION_TRANSITIONAL_V166: сначала проверяем переходный релиз текущим+старым ключом во временном файле
   if [[ -f /etc/waga/allowed_signers ]]; then
     local owner perms
     owner=$(stat -c '%u:%g' /etc/waga/allowed_signers 2>/dev/null || echo "0:0")
@@ -8053,17 +8138,27 @@ _waga_run_tg_encrypted_backup() {
   tmp_tar="$(mktemp /tmp/waga-backup-XXXXXX.tar.gz)"
   out_enc="/var/backups/waga/waga-${host_label}-${ts}.tar.gz.enc"
 
+  local stage_dir
+  stage_dir="$(mktemp -d /tmp/waga-bkp-stage-XXXXXX)"
   local items=()
-  [[ -f /etc/x-ui/x-ui.db ]] && items+=("/etc/x-ui/x-ui.db")
-  [[ -d /etc/waga ]] && items+=("/etc/waga")
+  if [[ -f /etc/x-ui/x-ui.db ]]; then
+    if declare -F _waga_sqlite_online_snapshot >/dev/null 2>&1; then
+      _waga_sqlite_online_snapshot /etc/x-ui/x-ui.db "${stage_dir}/x-ui.db"
+    else
+      python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1],timeout=15.0); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()' /etc/x-ui/x-ui.db "${stage_dir}/x-ui.db"
+    fi
+    items+=("-C" "$stage_dir" "x-ui.db")
+  fi
+  [[ -d /etc/waga ]] && items+=("-C" "/" "etc/waga")
   if (( ${#items[@]} == 0 )); then
-    rm -f "$tmp_tar"
+    rm -rf "$tmp_tar" "$stage_dir"
     printf '[!] Нет данных для резервного копирования.\n'
     return 1
   fi
 
-  tar -czf "$tmp_tar" "${items[@]}" 2>/dev/null
-  WAGA_BACKUP_PASSWORD="$(tr -d '\r\n' < "$key_file")" python3 "$crypto_tool" encrypt "$tmp_tar" "$out_enc"
+  tar -czf "$tmp_tar" "${items[@]}"
+  rm -rf "$stage_dir"
+  python3 "$crypto_tool" encrypt -i "$tmp_tar" -o "$out_enc" -k "$key_file"
   rm -f "$tmp_tar"
   chmod 600 "$out_enc"
 
@@ -8231,6 +8326,104 @@ _waga_menu_telegram_sentinel() {
     esac
   done
 }
+# WAGA_SENTINEL_MODES_V166: явное разделение режимов monitor | automatic | disabled
+_waga_sentinel_mode_get() {
+  local tg_file mode=""
+  tg_file="$(_waga_tg_env_path)"
+  if [[ -f "$tg_file" ]]; then
+    mode="$(_waga_env_get "$tg_file" "WAGA_SENTINEL_MODE" 2>/dev/null || true)"
+  fi
+  case "$mode" in
+    monitor|automatic|disabled) printf '%s\n' "$mode" ;;
+    *)
+      if _waga_sentinel_is_active; then
+        printf 'monitor\n'
+      else
+        printf 'disabled\n'
+      fi
+      ;;
+  esac
+}
+
+_waga_sentinel_mode_set() {
+  local new_mode="${1:-monitor}"
+  local tg_file
+  tg_file="$(_waga_tg_env_path)"
+  case "$new_mode" in
+    monitor|automatic|disabled)
+      _waga_env_set "$tg_file" "WAGA_SENTINEL_MODE" "$new_mode"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+_waga_sentinel_cli_dispatch() {
+  local sub="${1:-auto}"
+  local mode
+  mode="$(_waga_sentinel_mode_get)"
+  case "$sub" in
+    status)
+      printf 'Sentinel: %s | Режим: %s\n' "$(_waga_sentinel_status_text)" "$mode"
+      return 0
+      ;;
+    check)
+      WAGA_SENTINEL_ACTION="check" waga_sentinel_run
+      return $?
+      ;;
+    heal)
+      local state_dir="/run/waga/sentinel"
+      mkdir -p "$state_dir" 2>/dev/null || state_dir="/tmp/waga-sentinel"
+      mkdir -p "$state_dir" 2>/dev/null || true
+      local fail_file="${state_dir}/fail_count"
+      local heal_log="${state_dir}/heal_timestamps"
+      local count=0
+      [[ -f "$fail_file" ]] && count="$(tr -dc '0-9' < "$fail_file")"
+      : "${count:=0}"
+
+      if WAGA_SENTINEL_ACTION="check" waga_sentinel_run; then
+        rm -f "$fail_file"
+        return 0
+      fi
+
+      count=$(( count + 1 ))
+      printf '%s\n' "$count" > "$fail_file"
+      if (( count < 2 )); then
+        printf '[!] Sentinel: первичный сбой (%s/2), ожидание подтверждения перед heal.\n' "$count"
+        return 1
+      fi
+
+      local now recent=0 ts_line
+      now="$(date +%s)"
+      if [[ -f "$heal_log" ]]; then
+        while IFS= read -r ts_line; do
+          if [[ "$ts_line" =~ ^[0-9]+$ ]] && (( now - ts_line < 3600 )); then
+            recent=$(( recent + 1 ))
+          fi
+        done < "$heal_log"
+      fi
+      if (( recent >= 3 )); then
+        printf '[!] Sentinel: превышен лимит попыток автовосстановления (3/час).\n' >&2
+        return 1
+      fi
+
+      printf '%s\n' "$now" >> "$heal_log"
+      WAGA_SENTINEL_ACTION="heal" waga_sentinel_run
+      return $?
+      ;;
+    auto|"")
+      if [[ "$mode" == "automatic" ]]; then
+        _waga_sentinel_cli_dispatch heal
+      else
+        _waga_sentinel_cli_dispatch check
+      fi
+      return $?
+      ;;
+    *)
+      printf 'Использование: waga sentinel [status|check|heal]\n' >&2
+      return 1
+      ;;
+  esac
+}
 
 # <<< WAGA_BUNDLED_MODULES_END <<<
 
@@ -8343,17 +8536,21 @@ main() {
       shift
       if [[ " $* " != *" --check "* && " $* " != *" --dry-run "* ]] && declare -F waga_create_update_checkpoint >/dev/null 2>&1; then
         local _ckpt=""
-        _ckpt=$(waga_create_update_checkpoint "update" || true)
+        # WAGA_UPDATE_TRAP_V166: гарантированный rollback даже при вызове die() внутри cmd_update
+        _ckpt="$(waga_create_update_checkpoint "update")" || die "Не удалось создать валидный checkpoint перед обновлением"
+        trap '_rc=$?; if (( _rc != 0 )) && [[ -n "${_ckpt:-}" ]] && declare -F waga_verify_or_rollback >/dev/null 2>&1; then waga_verify_or_rollback "$_ckpt" || true; fi' EXIT
         cmd_update "$@"
-        if [[ -n "$_ckpt" ]] && declare -F waga_verify_or_rollback >/dev/null 2>&1; then
-          waga_verify_or_rollback "$_ckpt"
+        waga_verify_or_rollback "$_ckpt"
+        trap - EXIT
+        if declare -F _waga_sync_allowed_signers >/dev/null 2>&1; then
+          _waga_sync_allowed_signers /etc/waga/allowed_signers 2>/dev/null || true
         fi
       else
         cmd_update "$@"
       fi
       ;;
     "--sentinel "*|"sentinel "*)
-      waga_sentinel_run
+      _waga_sentinel_cli_dispatch "${2:-auto}"
       return $?
       ;;
     "--bot "*|"bot "*)

@@ -502,6 +502,12 @@ class _WagaHardenedResponse:
 
     def info(self):
         return self.headers
+    def getheaders(self):
+        return list(self.headers.items())
+
+    def getheader(self, name, default=None):
+        return self.headers.get(name, default)
+
 
     def close(self) -> None:
         if not self._closed:
@@ -718,7 +724,7 @@ def _waga_upstream_raw(sub_id, ua, host, accept, prefix=None, extra_hdrs=None, m
     req = urllib.request.Request(CONF["upstream"].rstrip("/") + (prefix or PATH) + sub_id, headers=hdrs)
     try:
         with _waga_open_with_semaphore(_waga_hardened_urlopen, req, timeout=15, max_bytes=_eff_max_bytes) as r:
-            return r.status, {k.lower(): v for k, v in r.getheaders()}, waga_read_limited(r, max_bytes=_eff_max_bytes)
+            return r.status, {k.lower(): v for k, v in (r.getheaders() if hasattr(r, 'getheaders') else r.headers.items())}, waga_read_limited(r, max_bytes=_eff_max_bytes)
     except urllib.error.HTTPError as e:
         try:
             err_body = _waga_bounded_http_error_body(e)
@@ -1090,7 +1096,7 @@ def _waga_load_stale_snapshot(sub_id: str, ua: str) -> tuple[dict[str, str], byt
 
 
 def _waga_dead_nodes_mtime() -> float:
-    dead_path = _waga_os.environ.get("WAGA_DEAD_NODES_FILE", "/etc/waga/dead_nodes.list")
+    dead_path = _waga_os.environ.get("WAGA_DEAD_NODES_FILE", "/var/lib/waga/sentinel/dead_nodes.list")
     try:
         return _waga_os.path.getmtime(dead_path)
     except OSError:
@@ -1117,7 +1123,7 @@ def _waga_run_active_node_probe_once() -> None:
     nodes_file = _waga_os.environ.get("WAGA_PROBE_NODES_FILE", "/etc/waga/probe_nodes.list")
     if not _waga_os.path.isfile(nodes_file):
         return
-    dead_file = _waga_os.environ.get("WAGA_DEAD_NODES_FILE", "/etc/waga/dead_nodes.list")
+    dead_file = _waga_os.environ.get("WAGA_DEAD_NODES_FILE", "/var/lib/waga/sentinel/dead_nodes.list")
     dead_hosts = _waga_load_dead_hosts_set()
     changed = False
 
@@ -1259,7 +1265,7 @@ def _waga_filter_clash_yaml_nodes(text: str, dead_hosts: set[str]) -> str | None
 
 
 def _waga_load_dead_hosts_set() -> set[str]:
-    dead_path = _waga_os.environ.get("WAGA_DEAD_NODES_FILE", "/etc/waga/dead_nodes.list")
+    dead_path = _waga_os.environ.get("WAGA_DEAD_NODES_FILE", "/var/lib/waga/sentinel/dead_nodes.list")
     if not _waga_os.path.isfile(dead_path):
         return set()
     hosts: set[str] = set()
@@ -1277,7 +1283,7 @@ def _waga_load_dead_hosts_set() -> set[str]:
     return hosts
 
 
-def _waga_apply_dead_node_filter(raw_body: bytes) -> bytes:
+def _waga_apply_dead_node_filter_inner(raw_body: bytes) -> bytes:
     """Фильтрует недоступные узлы из dead_nodes.list (URI, Base64 URI и Clash/Mihomo YAML)."""
     import base64 as _waga_b64
 
@@ -1575,7 +1581,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    class Server(http.server.ThreadingHTTPServer):
+    class Server(_WagaBoundedThreadingHTTPServer):
+        def __init__(self, server_address, RequestHandlerClass):
+            _raw_w = os.environ.get('WAGA_SUB_MAX_WORKERS') or os.environ.get('WAGA_MAX_HTTP_WORKERS') or '8'
+            _w = max(2, int(_raw_w))
+            super().__init__(server_address, RequestHandlerClass, max_workers=_w)
         daemon_threads = True
         ssl_ctx = None
 
@@ -1689,5 +1699,17 @@ if __name__ == "__main__":
 
     if __name__ == "__main__":
         main()
-
-
+def _waga_apply_dead_node_filter(payload: bytes) -> bytes:
+    # WAGA_ALL_NODES_DEAD_FALLBACK_V166: никогда не отдаём пустую подписку, если упали все узлы
+    filtered = _waga_apply_dead_node_filter_inner(payload)
+    if not filtered or not filtered.strip():
+        return payload
+    try:
+        txt = filtered.decode("utf-8", errors="ignore").strip()
+        if "proxies:" in txt:
+            has_proxy = any(ln.lstrip().startswith("- name:") or ln.lstrip().startswith("- {") for ln in txt.splitlines())
+            if not has_proxy:
+                return payload
+    except Exception:
+        pass
+    return filtered
