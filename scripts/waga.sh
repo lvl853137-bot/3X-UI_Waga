@@ -132,6 +132,12 @@ waga_download_verified_release() {
       return 1
     fi
   fi
+
+  if [[ -f "${out_dir}/allowed_signers.next" || -f "${out_dir}/allowed_signers.next.sig" ]]; then
+    if declare -F waga_migrate_allowed_signers >/dev/null 2>&1; then
+      waga_migrate_allowed_signers "$signers_tmp" "${out_dir}/allowed_signers.next" "${out_dir}/allowed_signers.next.sig" "${WAGA_ALLOWED_SIGNERS_FILE:-/etc/waga/allowed_signers}" || return 1
+    fi
+  fi
   return 0
 }
 
@@ -139,6 +145,143 @@ fetch_release() {
   local dest_dir="$1"
   local tag="${2:-${WAGA_RELEASE_TAG:-latest}}"
   waga_download_verified_release "$dest_dir" "$tag"
+}
+
+_waga_rollback_deployed_assets() {
+  local rb_dir="$1"
+  local root_prefix="${2:-/}"
+  local manifest="${rb_dir}/manifest.tsv"
+  [[ -f "$manifest" ]] || return 0
+  root_prefix="${root_prefix%/}"
+  local status rel backup_file dst
+  while IFS=$'\t' read -r status rel; do
+    [[ -n "$rel" ]] || continue
+    dst="${root_prefix}/${rel#/}"
+    backup_file="${rb_dir}/files/${rel#/}"
+    if [[ "$status" == "EXISTED" && -f "$backup_file" ]]; then
+      mkdir -p "$(dirname "$dst")" 2>/dev/null || true
+      cp -p "$backup_file" "${dst}.rb.$$" && mv -f "${dst}.rb.$$" "$dst"
+    elif [[ "$status" == "NEW" ]]; then
+      rm -f "$dst" 2>/dev/null || true
+    fi
+  done <"$manifest"
+}
+
+_waga_verify_deployed_assets() {
+  local stage_dir="$1"
+  local root_prefix="${2:-/}"
+  root_prefix="${root_prefix%/}"
+
+  local pairs=(
+    "scripts/waga.sh:usr/local/bin/waga"
+    "scripts/waga-install.sh:usr/local/bin/waga-install"
+    "scripts/waga-sub.py:usr/local/lib/waga-sub/waga_sub.py"
+    "scripts/waga-sub.py:usr/local/bin/waga-sub.py"
+    "tools/backup_crypto.py:usr/local/share/waga/tools/backup_crypto.py"
+    "tools/core-compat.sh:usr/local/share/waga/tools/core-compat.sh"
+    "tools/waga_bot.py:usr/local/share/waga/tools/waga_bot.py"
+    "data/domains.json:usr/local/share/waga/data/domains.json"
+    "data/domains.json:usr/local/share/waga/domains.json"
+    "data/routing.json:usr/local/share/waga/data/routing.json"
+    "data/routing.json:usr/local/share/waga/routing.json"
+    "VERSION:etc/waga/VERSION"
+    "VERSION:usr/local/share/waga/VERSION"
+  )
+
+  local pair src_rel dst_rel src_file dst_file src_hash dst_hash
+  for pair in "${pairs[@]}"; do
+    src_rel="${pair%%:*}"
+    dst_rel="${pair#*:}"
+    src_file="${stage_dir}/${src_rel}"
+    dst_file="${root_prefix}/${dst_rel}"
+    [[ -f "$src_file" && -f "$dst_file" ]] || return 1
+    src_hash=$(sha256sum "$src_file" | awk '{print $1}')
+    dst_hash=$(sha256sum "$dst_file" | awk '{print $1}')
+    [[ -n "$src_hash" && "$src_hash" == "$dst_hash" ]] || return 1
+  done
+
+  bash -n "${root_prefix}/usr/local/bin/waga" "${root_prefix}/usr/local/bin/waga-install" "${root_prefix}/usr/local/share/waga/tools/core-compat.sh" >/dev/null 2>&1 || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -m py_compile       "${root_prefix}/usr/local/lib/waga-sub/waga_sub.py"       "${root_prefix}/usr/local/share/waga/tools/backup_crypto.py"       "${root_prefix}/usr/local/share/waga/tools/waga_bot.py" >/dev/null 2>&1 || return 1
+  fi
+
+  local expected_ver deployed_ver
+  expected_ver=$(tr -d ' \t\r\n' <"${stage_dir}/VERSION")
+  deployed_ver=$(grep -m1 -E '^(readonly[[:space:]]+)?WAGA_VERSION=' "${root_prefix}/usr/local/bin/waga" | sed -E 's/^.*WAGA_VERSION="([^"]+)".*$/\1/')
+  [[ -n "$expected_ver" && "$expected_ver" == "$deployed_ver" ]] || return 1
+  return 0
+}
+
+_waga_deploy_verified_assets() {
+  local stage_dir="$1"
+  local root_prefix="${2:-/}"
+  root_prefix="${root_prefix%/}"
+
+  local req
+  for req in VERSION scripts/waga.sh scripts/waga-install.sh scripts/waga-sub.py tools/backup_crypto.py tools/core-compat.sh tools/waga_bot.py data/domains.json data/routing.json; do
+    [[ -f "${stage_dir}/${req}" ]] || { echo "ERROR: Отсутствует компонент релиза: ${req}" >&2; return 1; }
+  done
+
+  bash -n "${stage_dir}/scripts/waga.sh" "${stage_dir}/scripts/waga-install.sh" "${stage_dir}/tools/core-compat.sh" >/dev/null 2>&1 || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import ast, sys; [ast.parse(open(p, encoding="utf-8").read()) for p in sys.argv[1:]]'       "${stage_dir}/scripts/waga-sub.py"       "${stage_dir}/tools/backup_crypto.py"       "${stage_dir}/tools/waga_bot.py" >/dev/null 2>&1 || return 1
+  fi
+
+  local rb_dir="${stage_dir}/.rollback"
+  rm -rf "$rb_dir"
+  mkdir -p "${rb_dir}/files"
+  local manifest="${rb_dir}/manifest.tsv"
+  : >"$manifest"
+
+  local map=(
+    "scripts/waga.sh:usr/local/bin/waga:0755"
+    "scripts/waga-install.sh:usr/local/bin/waga-install:0755"
+    "scripts/waga-sub.py:usr/local/lib/waga-sub/waga_sub.py:0644"
+    "scripts/waga-sub.py:usr/local/bin/waga-sub.py:0755"
+    "tools/backup_crypto.py:usr/local/share/waga/tools/backup_crypto.py:0755"
+    "tools/core-compat.sh:usr/local/share/waga/tools/core-compat.sh:0755"
+    "tools/waga_bot.py:usr/local/share/waga/tools/waga_bot.py:0755"
+    "data/domains.json:usr/local/share/waga/data/domains.json:0644"
+    "data/domains.json:usr/local/share/waga/domains.json:0644"
+    "data/routing.json:usr/local/share/waga/data/routing.json:0644"
+    "data/routing.json:usr/local/share/waga/routing.json:0644"
+    "VERSION:etc/waga/VERSION:0644"
+    "VERSION:usr/local/share/waga/VERSION:0644"
+  )
+
+  local entry src_rel dst_rel mode src_file dst_file dst_dir tmp_target
+  for entry in "${map[@]}"; do
+    src_rel="${entry%%:*}"
+    dst_rel="${entry#*:}"
+    mode="${dst_rel##*:}"
+    dst_rel="${dst_rel%:*}"
+    src_file="${stage_dir}/${src_rel}"
+    dst_file="${root_prefix}/${dst_rel}"
+    dst_dir="$(dirname "$dst_file")"
+
+    if [[ -f "$dst_file" ]]; then
+      printf 'EXISTED\t%s\n' "$dst_rel" >>"$manifest"
+      mkdir -p "${rb_dir}/files/$(dirname "$dst_rel")"
+      cp -p "$dst_file" "${rb_dir}/files/${dst_rel}"
+    else
+      printf 'NEW\t%s\n' "$dst_rel" >>"$manifest"
+    fi
+
+    mkdir -p "$dst_dir" || { _waga_rollback_deployed_assets "$rb_dir" "$root_prefix"; return 1; }
+    tmp_target="${dst_file}.new.$$"
+    if ! install -m "$mode" "$src_file" "$tmp_target" || ! mv -f "$tmp_target" "$dst_file"; then
+      rm -f "$tmp_target"
+      _waga_rollback_deployed_assets "$rb_dir" "$root_prefix"
+      return 1
+    fi
+  done
+
+  if ! _waga_verify_deployed_assets "$stage_dir" "$root_prefix"; then
+    _waga_rollback_deployed_assets "$rb_dir" "$root_prefix"
+    return 1
+  fi
+
+  return 0
 }
 
 waga_tg_send_document_safe() {
@@ -1016,7 +1159,9 @@ cmd_update() {
   spin_start "Скачиваю релиз и проверяю подпись"
   fetch_release "$tmp" "v${latest#v}" || { spin_stop; die "Сервер не тронут."; }
   spin_stop
-  bash -n "$tmp/scripts/waga.sh" && python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$tmp/scripts/waga-sub.py" \
+  bash -n "$tmp/scripts/waga.sh" "$tmp/scripts/waga-install.sh" "$tmp/tools/core-compat.sh" \
+    && python3 -c 'import ast,sys; [ast.parse(open(p, encoding="utf-8").read()) for p in sys.argv[1:]]' \
+      "$tmp/scripts/waga-sub.py" "$tmp/tools/backup_crypto.py" "$tmp/tools/waga_bot.py" \
     || die "Файлы релиза не прошли проверку синтаксиса – сервер не тронут."
 
   # Подписка waga-sub: ставим новую, проверяем, что отвечает, иначе возвращаем старую.
@@ -1081,8 +1226,11 @@ cmd_update() {
   # Общий лимит трафика: проверка раз в 5 минут.
   limit_timer_enabled || { limit_timer_on; say "Включил проверку общего лимита трафика (раз в 5 минут)"; }
 
-  # Через rename: bash дочитывает текущий waga по ходу работы, его файл трогать нельзя.
-  install -m 755 "$tmp/scripts/waga.sh" /usr/local/bin/waga.new && mv -f /usr/local/bin/waga.new /usr/local/bin/waga
+  # Атомарная установка всех 9 проверенных компонентов релиза с контрольной точкой и проверкой версий.
+  _waga_deploy_verified_assets "$tmp" "/" || die "Ошибка развёртывания файлов релиза — выполнен откат."
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet waga-bot.service 2>/dev/null; then
+    systemctl restart waga-bot.service >/dev/null 2>&1 || warn "Не удалось перезапустить waga-bot.service после обновления."
+  fi
   # Новые пути подписки (Clash и JSON) подключает уже новая версия waga.
   /usr/local/bin/waga __subextra >/dev/null 2>&1 || warn "Дополнительные пути подписки не подключились: waga update --force"
   echo
@@ -5922,91 +6070,75 @@ _waga_create_encrypted_backup_archive() {
   echo "$out_gcm"
 }
 
-sec_tg_backup() { # on <bot_token> <chat_id> | now | verify [file] | off
+_waga_migrate_legacy_tg_backup_env() {
+  local legacy_cfg="${1:-/etc/waga/tg-backup.env}"
+  local target_cfg="${2:-/etc/waga/tg.env}"
+  [[ -f "$legacy_cfg" ]] || return 0
+  if [[ ! -s "$target_cfg" ]]; then
+    local tok="" chat=""
+    tok=$(python3 -c '
+import re, shlex, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="ignore"):
+    k, _, v = line.strip().partition("=")
+    if k == "TG_BOT_TOKEN":
+        val = shlex.split(v, posix=True)[0] if v else ""
+        if re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]{30,}", val):
+            print(val, end="")
+' "$legacy_cfg" 2>/dev/null || true)
+    chat=$(python3 -c '
+import re, shlex, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="ignore"):
+    k, _, v = line.strip().partition("=")
+    if k == "TG_CHAT_ID":
+        val = shlex.split(v, posix=True)[0] if v else ""
+        if re.fullmatch(r"-?[0-9]+", val):
+            print(val, end="")
+' "$legacy_cfg" 2>/dev/null || true)
+    if [[ -n "$tok" && -n "$chat" ]]; then
+      mkdir -p "$(dirname "$target_cfg")"
+      printf 'TG_BOT_TOKEN="%s"\nTG_CHAT_ID="%s"\n' "$tok" "$chat" >"$target_cfg"
+      chown root:root "$target_cfg" 2>/dev/null || true
+      chmod 0600 "$target_cfg" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$legacy_cfg" /usr/local/bin/waga-tg-backup.sh 2>/dev/null || true
+}
+
+sec_tg_backup() { # on | now | verify [file] | off
   local cmd="${1:-now}"
-  local cfg="/etc/waga/tg-backup.env"
-  local bin="/usr/local/bin/waga-tg-backup.sh"
+  local cfg="${WAGA_TG_ENV:-/etc/waga/tg.env}"
   local svc="/etc/systemd/system/waga-tg-backup.service"
   local tmr="/etc/systemd/system/waga-tg-backup.timer"
+  _waga_migrate_legacy_tg_backup_env "/etc/waga/tg-backup.env" "$cfg"
   case "$cmd" in
     on)
-      local tok="${2:-}" chat="${3:-}"
-      [[ "$tok" =~ ^[0-9]+:[A-Za-z0-9_-]{30,}$ ]] || die "Укажите корректный Telegram Bot Token."
-      [[ "$chat" =~ ^-?[0-9]+$ ]] || die "Укажите числовой Chat ID."
+      if [[ $# -gt 1 ]]; then
+        die "Передача TG_BOT_TOKEN через аргументы CLI запрещена (защита shell history). Настройте секреты интерактивно через /etc/waga/tg.env (waga → Telegram-бот и Sentinel)."
+      fi
       local key_file
       key_file=$(_waga_ensure_backup_key)
-      install -d -m 700 /etc/waga
-      cat >"$cfg" <<EOF
-TG_BOT_TOKEN="$tok"
-TG_CHAT_ID="$chat"
-BACKUP_KEY_FILE="$key_file"
-EOF
-      chmod 600 "$cfg"
-      cat >"$bin" <<'SCRIPT'
-#!/usr/bin/env bash
-set -euo pipefail
-CFG="/etc/waga/tg-backup.env"
-[[ -f "$CFG" ]] || exit 0
-eval "$(python3 - "$CFG" <<'PY'
-import re, shlex, sys
-ALLOWED = {
-    "TG_BOT_TOKEN": r"[0-9]+:[A-Za-z0-9_-]{30,}",
-    "TG_CHAT_ID": r"-?[0-9]+",
-    "BACKUP_KEY_FILE": r"/[A-Za-z0-9_./-]+",
-}
-for line in open(sys.argv[1], encoding="utf-8"):
-    line = line.strip()
-    if not line or line.startswith("#"): continue
-    k, sep, v = line.partition("=")
-    val = shlex.split(v, posix=True)[0]
-    if k in ALLOWED and re.fullmatch(ALLOWED[k], val):
-        print(f"{k}={shlex.quote(val)}")
-PY
-)"
-KEY_FILE="${BACKUP_KEY_FILE:-/etc/waga/backup.key}"
-[[ -s "$KEY_FILE" ]] || exit 1
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-stamp=$(date +%Y%m%d-%H%M)
-host=$(hostname -s)
-arc="$tmp/waga-backup-${host}-${stamp}.tar.gz.gcm"
-mkdir -p "$tmp/snap/etc/x-ui"
-if [[ -f /etc/x-ui/x-ui.db ]]; then
-  if command -v sqlite3 >/dev/null 2>&1; then
-    sqlite3 /etc/x-ui/x-ui.db ".backup '$tmp/snap/etc/x-ui/x-ui.db'"
-  else
-    if command -v sqlite3 >/dev/null 2>&1; then
-  sqlite3 /etc/x-ui/x-ui.db ".backup '$tmp/snap/etc/x-ui/x-ui.db'"
-elif command -v python3 >/dev/null 2>&1; then
-  python3 -c "import sqlite3; s=sqlite3.connect('/etc/x-ui/x-ui.db', timeout=10.0); d=sqlite3.connect('$tmp/snap/etc/x-ui/x-ui.db'); s.backup(d); d.close(); s.close()"
-fi
-  fi
-fi
-[[ -d /etc/waga ]] && cp -a /etc/waga "$tmp/snap/etc/"
-[[ -d /etc/waga-sub ]] && cp -a /etc/waga-sub "$tmp/snap/etc/"
-[[ -f /root/waga.txt ]] && { mkdir -p "$tmp/snap/root"; cp -a /root/waga.txt "$tmp/snap/root/"; }
-umask 077
-[[ -f /root/waga.txt ]] && { mkdir -p "$tmp/snap/root"; cp -a /root/waga.txt "$tmp/snap/root/"; }
-umask 077
-tar -czf "$tmp/payload.tar.gz" -C "$tmp/snap" .
-python3 /usr/local/share/waga/tools/backup_crypto.py encrypt -i "$tmp/payload.tar.gz" -o "$arc" -k "$KEY_FILE"
-python3 /usr/local/share/waga/tools/backup_crypto.py verify -i "$arc" -k "$KEY_FILE"
-printf 'url = "https://api.telegram.org/bot%s/sendDocument"\n' "$TG_BOT_TOKEN" | curl -fsS --connect-timeout 15 --max-time 120 --config - -F "chat_id=${TG_CHAT_ID}" -F "caption=WAGA Backup $(hostname) $(date -u +%Y-%m-%dT%H:%M:%SZ)" -F "document=@${arc}" | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'
-SCRIPT
-      chmod 755 "$bin"
-      cat >"$svc" <<EOF
+      if [[ ! -s "$cfg" ]]; then
+        if declare -F waga_tg_setup_menu >/dev/null 2>&1; then
+          waga_tg_setup_menu || die "Настройка Telegram не завершена."
+        else
+          die "Сначала настройте /etc/waga/tg.env через меню Telegram."
+        fi
+      fi
+      cat >"$svc" <<'EOF'
 [Unit]
-Description=WAGA Encrypted Telegram Backup (AES-256-GCM)
+Description=WAGA Daily Encrypted Backup to Telegram
+After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=$bin
+ExecStart=/usr/local/bin/waga --tg-backup
 EOF
-      cat >"$tmr" <<EOF
+      cat >"$tmr" <<'EOF'
 [Unit]
-Description=Daily WAGA Backup to Telegram
+Description=Run WAGA Encrypted Telegram Backup Daily
 
 [Timer]
-OnCalendar=*-*-* 04:00:00
+OnCalendar=*-*-* 04:15:00
 RandomizedDelaySec=900
 Persistent=true
 
@@ -6015,21 +6147,24 @@ WantedBy=timers.target
 EOF
       systemctl daemon-reload
       systemctl enable --now waga-tg-backup.timer
-      say "Ежедневный зашифрованный бэкап (AES-256-GCM) в Telegram настроен (04:00)."
+      say "Ежедневный зашифрованный бэкап (AES-256-GCM) в Telegram включён (04:15, конфиг: $cfg)."
       say "Ключ шифрования сохранён в $key_file (сделайте его резервную копию!)."
       ;;
     now)
-      [[ -x "$bin" ]] || die "Сначала настройте: waga sec tg-backup on <BOT_TOKEN> <CHAT_ID>"
-      "$bin" && say "Зашифрованная резервная копия (AES-256-GCM) отправлена в Telegram."
+      [[ -s "$cfg" ]] || die "Сначала настройте /etc/waga/tg.env (waga → Telegram-бот и Sentinel)."
+      _waga_run_tg_encrypted_backup && say "Зашифрованная резервная копия (AES-256-GCM) отправлена в Telegram."
       ;;
     verify)
       _waga_tg_backup_verify "${2:-}"
       ;;
     off)
       systemctl disable --now waga-tg-backup.timer 2>/dev/null || true
-      rm -f "$svc" "$tmr" "$bin"
+      rm -f "$svc" "$tmr" /usr/local/bin/waga-tg-backup.sh
       systemctl daemon-reload
       say "Автобэкап в Telegram отключён."
+      ;;
+    *)
+      die "Использование: waga sec tg-backup [on | now | verify [файл.gcm] | off]"
       ;;
   esac
 }
@@ -6404,10 +6539,32 @@ _waga_tg_backup_verify() {
   tar -xzf "$tmp_dir/backup.tar.gz" -C "$tmp_dir"
   local db_copy
   db_copy=$(find "$tmp_dir" -name "x-ui.db" | head -n1 || true)
-  if [[ -n "$db_copy" ]] && command -v sqlite3 >/dev/null 2>&1; then
-    local chk
-    chk=$(sqlite3 "$db_copy" "PRAGMA integrity_check;" 2>/dev/null || echo "error")
-    [[ "$chk" == "ok" ]] || { echo "✗ SQLite integrity_check не пройден: $chk" >&2; return 1; }
+  if [[ -n "$db_copy" ]]; then
+    if command -v sqlite3 >/dev/null 2>&1; then
+      local chk
+      chk=$(sqlite3 "$db_copy" "PRAGMA integrity_check;" 2>/dev/null || echo "error")
+      [[ "$chk" == "ok" ]] || { echo "✗ SQLite integrity_check не пройден: $chk" >&2; return 1; }
+    elif command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
+      local py_chk="python3"
+      command -v python3 >/dev/null 2>&1 || py_chk="python"
+      if ! "$py_chk" - "$db_copy" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+try:
+    result = db.execute("PRAGMA integrity_check").fetchone()
+    if not result or result[0] != "ok":
+        raise SystemExit(1)
+finally:
+    db.close()
+PY
+      then
+        echo "✗ SQLite integrity_check (Python) не пройден!" >&2
+        return 1
+      fi
+    else
+      echo "✗ Невозможно проверить целостность SQLite: отсутствуют sqlite3 и python3." >&2
+      return 1
+    fi
   fi
   echo "✓ Бэкап проверен: AES-256-GCM подпись валидна, архив и SQLite целы."
 }

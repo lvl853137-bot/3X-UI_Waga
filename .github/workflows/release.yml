@@ -20,12 +20,21 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Build single-file CLI & run test suite
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y shellcheck bats
+          python -m pip install -q pytest cryptography pyyaml
+
+      - name: Build single-file CLI & run full verification suite
         run: |
           bash tools/build-waga.sh
+          test "$(head -n 1 scripts/waga.sh)" = "#!/usr/bin/env bash"
           find scripts tools -name '*.sh' -exec bash -n {} +
-          pip install -q pytest cryptography pyyaml
-          PYTHONDONTWRITEBYTECODE=1 pytest -q tests/
+          shellcheck -S warning scripts/waga.sh scripts/waga-install.sh scripts/lib/*.sh scripts/modules/*.sh tools/core-compat.sh
+          bats tests/*.bats
+          python -m compileall -q scripts/ tools/ tests/
+          PYTHONDONTWRITEBYTECODE=1 pytest -v tests/
 
       - name: Generate SHA256SUMS
         run: |

@@ -18,20 +18,24 @@ jobs:
           python-version: "3.12"
 
       - name: Install test dependencies
-        run: pip install pytest pyyaml cryptography
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y shellcheck bats
+          python -m pip install pytest pyyaml cryptography
 
       - name: Verify shebang & shell syntax
         run: |
           test "$(head -n 1 scripts/waga.sh)" = "#!/usr/bin/env bash"
           find scripts tools -name "*.sh" -exec bash -n {} +
-          if command -v shellcheck >/dev/null 2>&1; then
-            shellcheck -S warning scripts/waga.sh scripts/waga-install.sh scripts/lib/*.sh scripts/modules/*.sh tools/core-compat.sh
-          fi
+          shellcheck -S warning scripts/waga.sh scripts/waga-install.sh scripts/lib/*.sh scripts/modules/*.sh tools/core-compat.sh
 
       - name: Verify reproducible build
         run: |
           bash tools/build-waga.sh
           git diff --exit-code scripts/waga.sh
+
+      - name: Run Bats tests
+        run: bats tests/*.bats
 
       - name: Compile Python & run pytest
         run: |

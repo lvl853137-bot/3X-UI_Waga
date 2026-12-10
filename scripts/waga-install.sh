@@ -2441,7 +2441,9 @@ waga_install_verify_stage() {
 }
 
 waga_install_init_security() {
-  install -d -m 700 /etc/waga /var/backups/waga /var/lib/waga
+  install -d -m 700 /etc/waga /var/backups/waga
+  install -d -m 755 /var/lib/waga /var/lib/waga/sentinel
+  install -d -m 750 /var/lib/waga-bot
   install -d -m 755 /usr/local/share/waga /usr/local/share/waga/tools /usr/local/share/waga/data
 
   if [[ ! -s /etc/waga/backup.key ]]; then
