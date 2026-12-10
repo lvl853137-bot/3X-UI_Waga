@@ -34,6 +34,19 @@ ALLOWED_GEO_HOSTS = frozenset({
     "cdn.jsdelivr.net",
 })
 MAX_GEO_BYTES = 48 * 1024 * 1024
+
+_WAGA_GEO_LOCKS_GUARD = _waga_thr.Lock()
+_WAGA_GEO_LOCKS: dict[str, _waga_thr.Lock] = {}
+
+def _waga_get_geo_lock(cache_path: str) -> _waga_thr.Lock:
+    key = _waga_os.path.abspath(cache_path)
+    with _WAGA_GEO_LOCKS_GUARD:
+        lk = _WAGA_GEO_LOCKS.get(key)
+        if lk is None:
+            lk = _waga_thr.Lock()
+            _WAGA_GEO_LOCKS[key] = lk
+        return lk
+
 MAX_HTTP_ERROR_BYTES = 65536
 HWID_SAFE_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
@@ -94,10 +107,11 @@ def _waga_fetch_geo_asset(
 
     opener = urllib.request.build_opener(_GeoTrustedRedirectHandler())
     req = urllib.request.Request(url, headers={"User-Agent": "WAGA-SubProxy/1.6"})
-    tmp_path = f"{cache_path}.tmp.{os.getpid()}"
+    fd_tmp, tmp_path = tempfile.mkstemp(prefix=f".{os.path.basename(cache_path)}.", suffix=".tmp", dir=os.path.dirname(cache_path) or ".")
+    os.close(fd_tmp)
     total = 0
     try:
-        with _waga_open_with_semaphore(opener.open, req, timeout=timeout) as resp:
+        with _waga_open_with_semaphore(opener.open, req, timeout=timeout, max_bytes=MAX_GEO_BYTES) as resp:
             raw_cl = resp.headers.get("Content-Length")
             if raw_cl and int(raw_cl.strip()) > max_bytes:
                 raise WagaSecurityError(f"Geo asset {kind} exceeds {max_bytes} bytes")
@@ -110,7 +124,10 @@ def _waga_fetch_geo_asset(
                     if total > max_bytes:
                         raise WagaSecurityError(f"Geo asset {kind} stream exceeded {max_bytes} bytes")
                     out_f.write(chunk)
-        os.replace(tmp_path, cache_path)
+        if not _waga_os.path.isfile(tmp_path) or _waga_os.path.getsize(tmp_path) < 1024:
+            raise ValueError('Downloaded geo database is empty or corrupted')
+        with _waga_get_geo_lock(cache_path):
+            os.replace(tmp_path, cache_path)
         with open(cache_path, "rb") as f:
             return f.read(max_bytes)
     except Exception:
@@ -691,17 +708,25 @@ def log(msg):
     print(msg, flush=True)
 
 
-def upstream(sub_id, ua, host, accept, prefix=None, extra_hdrs=None):
+def upstream(sub_id, ua, host, accept, prefix=None, extra_hdrs=None, max_bytes: int | None = None):
+    _eff_max_bytes = max_bytes if max_bytes is not None else (WAGA_MAX_AWG_BYTES if str(sub_id).endswith("-awg") else WAGA_MAX_SUB_BYTES)
     """GET к подписке 3X-UI. Возвращает (код, заголовки, тело) или (None, {}, b"")."""
     hdrs = {"User-Agent": ua, "Host": host, "Accept": accept or "*/*"}
     if extra_hdrs:
         hdrs.update(extra_hdrs)
     req = urllib.request.Request(CONF["upstream"].rstrip("/") + (prefix or PATH) + sub_id, headers=hdrs)
     try:
-        with _waga_hardened_urlopen(req, timeout=15) as r:
-            return r.status, {k.lower(): v for k, v in r.getheaders()}, waga_read_limited(r)
+        with _waga_open_with_semaphore(_waga_hardened_urlopen, req, timeout=15, max_bytes=_eff_max_bytes) as r:
+            return r.status, {k.lower(): v for k, v in r.getheaders()}, waga_read_limited(r, max_bytes=_eff_max_bytes)
     except urllib.error.HTTPError as e:
-        return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
+        try:
+            err_body = _waga_bounded_http_error_body(e)
+        finally:
+            try:
+                e.close()
+            except Exception:
+                pass
+        return e.code, {k.lower(): v for k, v in e.headers.items()}, err_body
     except (urllib.error.URLError, http.client.HTTPException, OSError, socket.timeout) as e:
         log(f"upstream недоступен: {e}")
         return None, {}, b""
@@ -987,6 +1012,76 @@ def apply_rules(clash_yaml, loaded):
     return yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False).encode()
 
 
+
+import concurrent.futures as _waga_cf
+from http.server import ThreadingHTTPServer as _WagaThreadingHTTPServer
+
+
+def _waga_apply_dead_node_filter(raw_body: bytes) -> bytes:
+    """Фильтрует недоступные узлы из Sentinel dead_nodes.list с сохранением исходного ответа при пустом остатке."""
+    import base64 as _waga_b64
+
+    if not raw_body:
+        return raw_body
+    try:
+        text = raw_body.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw_body
+
+    stripped = text.strip()
+    if not stripped:
+        return raw_body
+
+    is_b64 = False
+    if "://" not in stripped and "\n" not in stripped and "\r" not in stripped:
+        try:
+            padded = stripped + "=" * ((4 - len(stripped) % 4) % 4)
+            decoded = _waga_b64.b64decode(padded, validate=True).decode("utf-8")
+            if "://" in decoded:
+                text = decoded
+                is_b64 = True
+        except Exception:
+            return raw_body
+
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return raw_body
+
+    filter_fn = globals().get("_waga_filter_dead_nodes")
+    if not callable(filter_fn):
+        return raw_body
+
+    filtered = filter_fn(lines)
+    if not filtered or filtered == lines:
+        return raw_body
+
+    out_text = "\n".join(filtered) + "\n"
+    if is_b64:
+        return _waga_b64.b64encode(out_text.encode("utf-8"))
+    return out_text.encode("utf-8")
+
+class _WagaBoundedThreadingHTTPServer(_WagaThreadingHTTPServer):
+    """ThreadingHTTPServer с ограниченным пулом рабочих потоков и защитой от DoS."""
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, server_address, RequestHandlerClass, max_workers: int | None = None):
+        super().__init__(server_address, RequestHandlerClass)
+        workers = max_workers or max(4, int(_waga_os.environ.get("WAGA_MAX_HTTP_WORKERS", str(WAGA_MAX_CONCURRENT * 2))))
+        self._executor = _waga_cf.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="waga-http")
+
+    def process_request(self, request, client_address):
+        try:
+            self._executor.submit(self.process_request_thread, request, client_address)
+        except Exception:
+            self.shutdown_request(request)
+
+    def server_close(self):
+        try:
+            super().server_close()
+        finally:
+            self._executor.shutdown(wait=False)
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "nginx"
     sys_version = ""
@@ -1070,6 +1165,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         accept = self.headers.get("Accept", "")
         extra_hdrs = {k: v for k, v in self.headers.items() if k.lower().startswith(("x-hwid", "x-device-", "x-ver-"))}
         code, headers, body = upstream(sub_id, upstream_ua(ua), host, accept, prefix, extra_hdrs)
+        if code == 200 and body:
+            body = _waga_apply_dead_node_filter(body)
         if code is None:
             return self.send_html_error(502)
 
@@ -1082,7 +1179,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body = strip_awg(body)
             elif code == 200 and awg and not sub_id.endswith(("-awg", "-tg")):
                 # Подмешиваем дополнительную подписку «<id>-awg» для второго профиля AmneziaWG.
-                acode, _, abody = upstream(sub_id + "-awg", ua, host, accept, prefix, extra_hdrs)
+                acode, _, abody = upstream(sub_id + "-awg", ua, host, accept, prefix, extra_hdrs, max_bytes=WAGA_MAX_AWG_BYTES)
+                if acode == 200 and abody:
+                    abody = _waga_apply_dead_node_filter(abody)
                 if acode == 200 and abody:
                     body = merge_awg(body, abody)
             elif code == 200 and ("json" in headers.get("content-type", "") or (

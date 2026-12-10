@@ -1,3 +1,4 @@
+WAGA_RELEASE_LEGACY_PUBKEY="AAAAC3NzaC1lZDI1NTE5AAAAIIkTEyhu1783GyWx++i4Fh3/lppN4b7GtAOLEV3JdM1M"
 # ==============================================================================
 # WAGA Module: Supply Chain Security (OpenSSH Ed25519 + Anti-Downgrade) v1.6.0
 # ==============================================================================

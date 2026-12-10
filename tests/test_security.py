@@ -377,3 +377,59 @@ def test_v163_sentinel_rce_protection_l3_and_source_only(tmp_path):
     assert data["ok"] is False
     assert "l3_external_nodes_degraded" in data["issues"]
 
+
+def test_v164_p0_integration_and_menu():
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    bash_exe = next(
+        (
+            c
+            for c in (
+                shutil.which("bash"),
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files\Git\usr\bin\bash.exe",
+            )
+            if c and Path(c).exists() and "system32" not in c.lower()
+        ),
+        None,
+    )
+    assert bash_exe, "Git Bash not found"
+
+    waga_text = (root / "scripts" / "waga.sh").read_text(encoding="utf-8")
+    assert "14." in waga_text and "Telegram-бот и Sentinel" in waga_text
+    assert "15." in waga_text and "Установить рекомендуемый пакет" in waga_text
+    assert 'fetch_release "$latest" "$tmp"' not in waga_text
+    assert "AAAAC3NzaC1lZDI1NTE5AAAAAAAAC3Nza" not in waga_text
+    assert "WAGA_RELEASE_LEGACY_PUBKEY" in waga_text
+
+    sub_text = (root / "scripts" / "waga-sub.py").read_text(encoding="utf-8")
+    assert "_WagaBoundedThreadingHTTPServer" in sub_text
+    assert "_waga_bounded_http_error_body" in sub_text
+    assert "_waga_apply_dead_node_filter" in sub_text
+    assert "max_bytes=MAX_GEO_BYTES" in sub_text
+    assert "max_bytes=WAGA_MAX_AWG_BYTES" in sub_text
+
+    with tempfile.TemporaryDirectory() as td:
+        env_file = Path(td) / "waga.env"
+        cmd = (
+            "source scripts/waga.sh --source-only; "
+            f'WAGA_ENV_FILE="{env_file.as_posix()}"; '
+            '_waga_tg_save_vars "123456789:AABBCCDDEEFFggHHiiJJkkLLmmNNooPPqq" "-1001234567890"; '
+            'TG_BOT_TOKEN=""; TG_CHAT_ID=""; '
+            "_waga_tg_load_vars; "
+            'test "$TG_BOT_TOKEN" = "123456789:AABBCCDDEEFFggHHiiJJkkLLmmNNooPPqq"; '
+            'test "$TG_CHAT_ID" = "-1001234567890"'
+        )
+        res = subprocess.run(
+            [bash_exe, "-ec", cmd],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert res.returncode == 0, f"stderr: {res.stderr}"
+        assert res.stderr.strip() == ""
