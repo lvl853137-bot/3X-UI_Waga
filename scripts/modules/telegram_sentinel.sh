@@ -331,6 +331,31 @@ _waga_bot_toggle() {
       printf '\n[!] Сначала настройте Bot Token и Chat ID (пункт 1).\n'
       return 1
     fi
+    if ! id -u waga-bot >/dev/null 2>&1; then
+      useradd --system --no-create-home --shell /usr/sbin/nologin waga-bot 2>/dev/null || true
+    fi
+    install -d -m 0755 /usr/local/libexec
+    cat > /usr/local/libexec/waga-bot-helper <<'HELPER'
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+  restart-xui) exec /bin/systemctl restart x-ui ;;
+  restart-waga-sub) exec /bin/systemctl restart waga-sub ;;
+  tg-backup) exec /usr/local/bin/waga --tg-backup ;;
+  *) echo "Forbidden action" >&2; exit 2 ;;
+esac
+HELPER
+    chown root:root /usr/local/libexec/waga-bot-helper
+    chmod 0755 /usr/local/libexec/waga-bot-helper
+    if [[ -d /etc/sudoers.d ]]; then
+      printf 'waga-bot ALL=(root) NOPASSWD: /usr/local/libexec/waga-bot-helper *\n' > /etc/sudoers.d/waga-bot
+      chmod 0440 /etc/sudoers.d/waga-bot
+    fi
+    if id -u waga-bot >/dev/null 2>&1; then
+      chown root:waga-bot /etc/waga /etc/waga/tg.env /var/lib/waga 2>/dev/null || true
+      chmod 0750 /etc/waga /var/lib/waga 2>/dev/null || true
+      chmod 0640 /etc/waga/tg.env 2>/dev/null || true
+    fi
     cat > /etc/systemd/system/waga-bot.service <<'EOF'
 [Unit]
 Description=WAGA Two-Way Telegram Command Bot
@@ -339,12 +364,16 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/waga --bot
+User=waga-bot
+Group=waga-bot
+ExecStart=/usr/bin/python3 /usr/local/share/waga/tools/waga_bot.py
 Restart=always
 RestartSec=5
-NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/waga /var/backups /var/log /run/waga /tmp /var/lib/waga
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE
+ReadWritePaths=/var/lib/waga /tmp
 
 [Install]
 WantedBy=multi-user.target
@@ -548,7 +577,11 @@ _waga_sentinel_mode_set() {
 
 _waga_sentinel_cli_dispatch() {
   local action="${1:-auto}"
-  local mode="${WAGA_SENTINEL_MODE:-notify}"
+  local mode="${WAGA_SENTINEL_MODE:-}"
+  if [[ -z "$mode" ]] && declare -F _waga_sentinel_mode_get >/dev/null 2>&1; then
+    mode="$(_waga_sentinel_mode_get)"
+  fi
+  : "${mode:=notify}"
   case "$action" in
     check)
       WAGA_SENTINEL_ACTION="check" waga_sentinel_run check
@@ -601,7 +634,7 @@ _waga_sentinel_cli_dispatch() {
       case "$mode" in
         disabled) return 0 ;;
         automatic) _waga_sentinel_cli_dispatch heal ;;
-        *) _waga_sentinel_cli_dispatch check ;;
+        monitor|notify|*) WAGA_SENTINEL_ACTION="check" waga_sentinel_run check ;;
       esac
       return $?
       ;;

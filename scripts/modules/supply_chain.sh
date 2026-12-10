@@ -14,6 +14,7 @@ WAGA_MANDATORY_RELEASE_FILES=(
   "scripts/waga-sub.py"
   "tools/backup_crypto.py"
   "tools/core-compat.sh"
+    "tools/waga_bot.py"
   "data/domains.json"
   "data/routing.json"
 )

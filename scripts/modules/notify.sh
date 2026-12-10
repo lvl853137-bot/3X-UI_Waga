@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # ==============================================================================
 # WAGA Module: Hardened Telegram Alerts, Configurator & Secret-Safe Backup v1.5.7
 # ==============================================================================
@@ -106,10 +107,10 @@ _waga_create_encrypted_backup_archive() {
   stage="$(mktemp -d "${out_dir}/.stage.XXXXXX")" || return 1
   ts="$(date +%Y%m%d-%H%M%S)"
   raw_tar="${stage}/waga-backup-${ts}.tar.gz"
-  enc_file="${out_dir}/waga-backup-${ts}.tar.gz.enc"
+  enc_file="${out_dir}/waga-backup-${ts}.tar.gz.gcm"
 
   if [[ -f /etc/x-ui/x-ui.db ]]; then
-    python3 -c '
+    if ! python3 -c '
 import sqlite3, sys
 src = sqlite3.connect("/etc/x-ui/x-ui.db", timeout=15.0)
 dst = sqlite3.connect(sys.argv[1])
@@ -118,7 +119,12 @@ try:
 finally:
     dst.close()
     src.close()
-' "${stage}/x-ui.db" 2>/dev/null || cp -f /etc/x-ui/x-ui.db "${stage}/x-ui.db"
+' "${stage}/x-ui.db" 2>/dev/null; then
+      rm -rf "$stage"
+      echo "ERROR: SQLite Online Backup API завершился ошибкой — резервная копия отменена." >&2
+      declare -F waga_tg_send >/dev/null 2>&1 && waga_tg_send "🚨 WAGA Backup: ошибка SQLite Online Backup API (x-ui.db), копия не создана." || true
+      return 1
+    fi
   fi
 
   [[ -d /etc/waga ]] && cp -a /etc/waga "${stage}/etc-waga"
@@ -129,15 +135,15 @@ finally:
   rm -rf "$stage"
 
   local keep_days="${BACKUP_RETENTION_DAYS:-14}"
-  find "$out_dir" -maxdepth 1 -type f -name 'waga-backup-*.enc' -mtime "+${keep_days}" -delete 2>/dev/null || true
+  find "$out_dir" -maxdepth 1 -type f \( -name 'waga-backup-*.gcm' -o -name 'waga-backup-*.enc' \) -mtime "+${keep_days}" -delete 2>/dev/null || true
   printf '%s\n' "$enc_file"
 }
 
 _waga_tg_backup() {
-  local chat_id="${1:-}"
-  local token="${2:-}"
-  [[ -n "$chat_id" ]] && export TG_CHAT_ID="$chat_id"
-  [[ -n "$token" ]] && export TG_BOT_TOKEN="$token"
+  if [[ $# -gt 0 ]]; then
+    echo "ERROR: Передача TG_BOT_TOKEN/TG_CHAT_ID через аргументы запрещена. Используйте /etc/waga/tg.env." >&2
+    return 1
+  fi
   _waga_create_encrypted_backup_archive /var/backups/waga "${WAGA_BACKUP_KEY_FILE:-/etc/waga/backup.key}" >/dev/null
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WAGA Two-Way Telegram Command Bot (v1.6.6 hardened)."""
+"""WAGA Two-Way Telegram Command Bot (v1.6.8 hardened)."""
 import json
 import os
 import subprocess
@@ -9,6 +9,29 @@ import urllib.request
 from pathlib import Path
 
 DEAD_NODES_PATH = Path(os.environ.get("WAGA_DEAD_NODES_FILE", "/var/lib/waga/sentinel/dead_nodes.list"))
+OFFSET_PATH = Path(os.environ.get("WAGA_BOT_OFFSET_FILE", "/var/lib/waga/bot_offset"))
+HELPER_BIN = os.environ.get("WAGA_BOT_HELPER", "/usr/local/libexec/waga-bot-helper")
+
+
+def load_offset() -> int:
+    try:
+        if OFFSET_PATH.exists():
+            raw = OFFSET_PATH.read_text(encoding="utf-8", errors="ignore").strip()
+            if raw.isdigit():
+                return int(raw)
+    except Exception:
+        pass
+    return 0
+
+
+def save_offset(offset: int) -> None:
+    try:
+        OFFSET_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = OFFSET_PATH.with_name(f".{OFFSET_PATH.name}.tmp.{os.getpid()}")
+        tmp.write_text(f"{int(offset)}\n", encoding="utf-8")
+        os.replace(tmp, OFFSET_PATH)
+    except Exception:
+        pass
 
 
 def load_tg_config():
@@ -70,6 +93,18 @@ def _svc_state(svc: str) -> str:
     return r.stdout.strip() or "inactive"
 
 
+def _run_privileged(action: str, timeout: int = 60) -> subprocess.CompletedProcess:
+    if hasattr(os, "geteuid") and os.geteuid() != 0 and Path(HELPER_BIN).exists():
+        return subprocess.run(["sudo", "-n", HELPER_BIN, action], capture_output=True, text=True, timeout=timeout)
+    if action == "restart-xui":
+        return subprocess.run(["systemctl", "restart", "x-ui"], capture_output=True, text=True, timeout=timeout)
+    if action == "restart-waga-sub":
+        return subprocess.run(["systemctl", "restart", "waga-sub"], capture_output=True, text=True, timeout=timeout)
+    if action == "tg-backup":
+        return subprocess.run(["/usr/local/bin/waga", "--tg-backup"], capture_output=True, text=True, timeout=timeout)
+    raise ValueError(f"Unsupported action: {action}")
+
+
 def handle_command(cmd: str) -> str:
     c = cmd.split()[0].split("@")[0].lower()
     if c == "/status":
@@ -86,20 +121,20 @@ def handle_command(cmd: str) -> str:
         return "Недоступные узлы:\n" + "\n".join(f"- {d}" for d in dead)
     if c == "/restart":
         errors = []
-        r1 = subprocess.run(["systemctl", "restart", "x-ui"], capture_output=True, text=True)
+        r1 = _run_privileged("restart-xui", timeout=45)
         if r1.returncode != 0:
             errors.append(f"x-ui rc={r1.returncode}: {(r1.stderr or r1.stdout).strip()}")
         if _svc_state("waga-sub") == "active":
-            r2 = subprocess.run(["systemctl", "restart", "waga-sub"], capture_output=True, text=True)
+            r2 = _run_privileged("restart-waga-sub", timeout=45)
             if r2.returncode != 0:
                 errors.append(f"waga-sub rc={r2.returncode}: {(r2.stderr or r2.stdout).strip()}")
         xui = _svc_state("x-ui")
         sub = _svc_state("waga-sub")
         if errors:
-            return "Ошибка перезапуска:" + '\n' + '\n'.join(f"- {e}" for e in errors) + '\n' + f"Состояние: x-ui={xui}, waga-sub={sub}"
-        return f"Перезапуск выполнен:" + '\n' + f"- x-ui: {xui}" + '\n' + f"- waga-sub: {sub}"
+            return "Ошибка перезапуска:\n" + "\n".join(f"- {e}" for e in errors) + f"\nСостояние: x-ui={xui}, waga-sub={sub}"
+        return f"Перезапуск выполнен:\n- x-ui: {xui}\n- waga-sub: {sub}"
     if c == "/backup":
-        r = subprocess.run(["/usr/local/bin/waga", "--tg-backup"], capture_output=True, text=True, timeout=120)
+        r = _run_privileged("tg-backup", timeout=120)
         return r.stdout.strip() or r.stderr.strip() or ("Бэкап отправлен." if r.returncode == 0 else "Ошибка бэкапа.")
     return "Доступные команды: /status, /nodes, /restart, /backup"
 
@@ -108,12 +143,15 @@ def main():
     token, chat_id, allowed_users = load_tg_config()
     if not token or not chat_id:
         raise SystemExit("TG_BOT_TOKEN / TG_CHAT_ID not configured")
-    offset = 0
+    offset = load_offset()
     while True:
         try:
             updates = tg_api(token, "getUpdates", {"timeout": 25, "offset": offset})
             for upd in updates.get("result", []):
-                offset = max(offset, int(upd.get("update_id", 0)) + 1)
+                upd_id = int(upd.get("update_id", 0))
+                if upd_id + 1 > offset:
+                    offset = upd_id + 1
+                    save_offset(offset)
                 msg = upd.get("message") or {}
                 text = (msg.get("text") or "").strip()
                 if not text.startswith("/"):

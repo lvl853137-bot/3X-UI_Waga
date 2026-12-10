@@ -8,10 +8,10 @@ setup() {
 }
 
 @test "semver comparison (_waga_ver_newer)" {
-  run _waga_ver_newer "1.5.2" "1.5.1"
+  run _waga_ver_newer "1.5.1" "1.5.2"
   [ "$status" -eq 0 ]
 
-  run _waga_ver_newer "1.5.1" "1.5.2"
+  run _waga_ver_newer "1.5.2" "1.5.1"
   [ "$status" -eq 1 ]
 
   run _waga_ver_newer "1.5.2" "1.5.2"

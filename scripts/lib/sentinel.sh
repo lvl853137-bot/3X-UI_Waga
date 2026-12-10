@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # ==============================================================================
 # WAGA Module: 4-Level Sentinel Health Engine & Anti-Loop Self-Healing (v1.6.3)
 # ==============================================================================
@@ -45,8 +46,8 @@ PY
 }
 
 _waga_sentinel_probe_local() {
-  local port="$1"
-  _waga_sentinel_tcp_connect "127.0.0.1" "$port" "3"
+  local port="$1" host="${2:-127.0.0.1}"
+  _waga_sentinel_tcp_connect "$host" "$port" "3"
 }
 
 _waga_sentinel_probe_tls() {
@@ -76,34 +77,90 @@ _waga_sentinel_can_restart() {
   return 0
 }
 
+_waga_sentinel_udp_probe() {
+  local host="$1" port="$2" proto="${3:-udp}" timeout="${4:-3}"
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$host" "$port" "$proto" "$timeout" <<'PY'
+import os, socket, sys
+host, port, proto, tout = sys.argv[1], int(sys.argv[2]), sys.argv[3].lower(), float(sys.argv[4])
+try:
+    infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_DGRAM)
+    if not infos:
+        sys.exit(1)
+    af, socktype, p, _, sa = infos[0]
+    s = socket.socket(af, socktype, p)
+    s.settimeout(tout)
+    s.connect(sa)
+    pkt = b"\xc0\x00\x00\x00\x01\x08" + os.urandom(8) + b"\x00\x00\x00" if proto == "quic" else os.urandom(16)
+    s.send(pkt)
+    try:
+        s.recv(64)
+        sys.exit(0)
+    except socket.timeout:
+        sys.exit(0)
+    except ConnectionRefusedError:
+        sys.exit(1)
+    finally:
+        s.close()
+except Exception:
+    sys.exit(1)
+PY
+}
+
 _waga_sentinel_update_sub_nodes() {
   mkdir -p "$WAGA_SENTINEL_STATE_DIR"
   local dead_file="${WAGA_SENTINEL_STATE_DIR}/dead_nodes.list"
+  local opt_dead_file="${WAGA_SENTINEL_STATE_DIR}/dead_optional_nodes.list"
   local tmp_dead="${dead_file}.tmp.$$"
+  local tmp_opt="${opt_dead_file}.tmp.$$"
   : >"$tmp_dead"
+  : >"$tmp_opt"
   if [[ ! -f "$WAGA_SUB_NODES_CONF" ]]; then
-    rm -f "$tmp_dead"
+    : >"$dead_file"
+    : >"$opt_dead_file"
+    rm -f "$tmp_dead" "$tmp_opt"
     return 0
   fi
-  local host port label
-  while IFS='|' read -r host port label || [[ -n "${host:-}" ]]; do
+  local host port transport role
+  while IFS='|' read -r host port transport role || [[ -n "${host:-}" ]]; do
     host="${host//$'\r'/}"
     port="${port//$'\r'/}"
+    transport="${transport//$'\r'/}"
+    role="${role//$'\r'/}"
     host="${host#"${host%%[![:space:]]*}"}"
     host="${host%"${host##*[![:space:]]}"}"
     port="${port#"${port%%[![:space:]]*}"}"
     port="${port%"${port##*[![:space:]]}"}"
+    transport="${transport#"${transport%%[![:space:]]*}"}"
+    transport="${transport%"${transport##*[![:space:]]}"}"
+    role="${role#"${role%%[![:space:]]*}"}"
+    role="${role%"${role##*[![:space:]]}"}"
     [[ -z "$host" || "$host" == \#* ]] && continue
     port="${port:-443}"
+    transport="${transport:-tcp}"
     if ! _waga_sentinel_valid_endpoint "$host" "$port"; then
       echo "invalid_node_entry" >>"$tmp_dead"
       continue
     fi
-    if ! _waga_sentinel_tcp_connect "$host" "$port" "4"; then
-      echo "$host" >>"$tmp_dead"
+    local alive=0
+    case "${transport,,}" in
+      udp|quic)
+        _waga_sentinel_udp_probe "$host" "$port" "${transport,,}" "3" && alive=1 || alive=0
+        ;;
+      *)
+        _waga_sentinel_tcp_connect "$host" "$port" "4" && alive=1 || alive=0
+        ;;
+    esac
+    if (( alive == 0 )); then
+      if [[ "${role,,}" == "optional" || "${role,,}" == "backup" ]]; then
+        echo "$host" >>"$tmp_opt"
+      else
+        echo "$host" >>"$tmp_dead"
+      fi
     fi
   done <"$WAGA_SUB_NODES_CONF"
   mv -f "$tmp_dead" "$dead_file"
+  mv -f "$tmp_opt" "$opt_dead_file"
 }
 
 _waga_sentinel_check_integrity() {
@@ -213,16 +270,21 @@ waga_sentinel_run() {
 
   # --- Level 2: Separate TCP & UDP Socket Diagnostics ---
   if (( xray_proc == 1 )); then
-    local tcp_ports udp_ports
-    tcp_ports=$({ ss -H -tlnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
+    local tcp_endpoints udp_ports
+    tcp_endpoints=$({ ss -H -tlnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sort -u)
     udp_ports=$({ ss -H -ulnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
-    if [[ -z "$tcp_ports" ]]; then
+    if [[ -z "$tcp_endpoints" ]]; then
       issues+=("xray_no_tcp_ports")
       l2_tcp_ok=0
     else
-      local p
-      for p in $tcp_ports; do
-        if ! _waga_sentinel_probe_local "$p"; then
+      local ep bind_ip p
+      for ep in $tcp_endpoints; do
+        p="${ep##*:}"
+        bind_ip="${ep%:*}"
+        bind_ip="${bind_ip#[}"
+        bind_ip="${bind_ip%]}"
+        [[ -z "$bind_ip" || "$bind_ip" == "0.0.0.0" || "$bind_ip" == "*" || "$bind_ip" == "::" ]] && bind_ip="127.0.0.1"
+        if ! _waga_sentinel_probe_local "$p" "$bind_ip"; then
           issues+=("xray_tcp_port_${p}_unresponsive")
           l2_tcp_ok=0
         fi

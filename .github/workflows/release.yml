@@ -31,8 +31,7 @@ jobs:
         run: |
           rm -f SHA256SUMS SHA256SUMS.sig
           {
-            for f in VERSION scripts/waga.sh scripts/waga-install.sh scripts/waga-sub.py tools/backup_crypto.py tools/core-compat.sh
-            tools/waga_bot.py data/domains.json data/routing.json; do
+            for f in VERSION scripts/waga.sh scripts/waga-install.sh scripts/waga-sub.py tools/backup_crypto.py tools/core-compat.sh tools/waga_bot.py data/domains.json data/routing.json; do
               sha256sum "$f"
             done
           } | LC_ALL=C sort -k2,2 > SHA256SUMS
@@ -44,6 +43,13 @@ jobs:
         run: |
           printf '%s\n' "$WAGA_SIGNING_KEY" | tr -d '\r' > /tmp/waga_sign_ed25519
           chmod 600 /tmp/waga_sign_ed25519
+          EXPECTED_PUB="AAAAC3NzaC1lZDI1NTE5AAAAIL6jsWEgFSMHuBif6GO/eYR1b5X3rdw7y5dPh3FQV2CV"
+          ACTUAL_PUB=$(ssh-keygen -y -f /tmp/waga_sign_ed25519 | awk '{print $2}')
+          if [[ "$ACTUAL_PUB" != "$EXPECTED_PUB" ]]; then
+            rm -f /tmp/waga_sign_ed25519
+            echo "ERROR: WAGA_SIGNING_KEY does not match pinned key ${EXPECTED_PUB}" >&2
+            exit 1
+          fi
           ssh-keygen -Y sign -f /tmp/waga_sign_ed25519 -n waga-release SHA256SUMS
           rm -f /tmp/waga_sign_ed25519
 

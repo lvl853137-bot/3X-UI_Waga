@@ -49,7 +49,7 @@ _waga_render_main_menu() {
 # [v1.6.3] deferred --source-only exit until EOF after all functions are loaded
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.6.7"
+WAGA_VERSION="1.6.8"
 
 # >>> WAGA_VERIFIED_RELEASE_V163_START >>>
 WAGA_SIG_NS="waga-release"
@@ -107,6 +107,7 @@ waga_download_verified_release() {
     "scripts/waga-sub.py"
     "tools/backup_crypto.py"
     "tools/core-compat.sh"
+    "tools/waga_bot.py"
     "data/domains.json"
     "data/routing.json"
   )
@@ -6428,6 +6429,7 @@ _waga_verify_required_files() {
 
 # >>> WAGA_BUNDLED_MODULES_START >>>
 # --- Bundled lib: doctor.sh ---
+# shellcheck shell=bash
 # ==============================================================================
 # WAGA Module: Unified Diagnostics (`waga doctor`) & Subscription QR (v1.5.4)
 # ==============================================================================
@@ -6609,6 +6611,7 @@ _waga_env_set() {
 }
 
 # --- Bundled lib: notify.sh ---
+# shellcheck shell=bash
 # ==============================================================================
 # WAGA Module: Telegram Alerts & Interactive Bot Configurator (v1.5.5)
 # ==============================================================================
@@ -6660,6 +6663,7 @@ waga_tg_setup_menu() {
 }
 
 # --- Bundled lib: safe_fix.sh ---
+# shellcheck shell=bash
 # ==============================================================================
 # WAGA Module: Safe Auto-Repair (`waga fix`) incl. REALITY SNI Hot-Swap (v1.5.5)
 # ==============================================================================
@@ -6974,6 +6978,7 @@ waga_verify_or_rollback() {
 }
 
 # --- Bundled lib: sentinel.sh ---
+# shellcheck shell=bash
 # ==============================================================================
 # WAGA Module: 4-Level Sentinel Health Engine & Anti-Loop Self-Healing (v1.6.3)
 # ==============================================================================
@@ -7021,8 +7026,8 @@ PY
 }
 
 _waga_sentinel_probe_local() {
-  local port="$1"
-  _waga_sentinel_tcp_connect "127.0.0.1" "$port" "3"
+  local port="$1" host="${2:-127.0.0.1}"
+  _waga_sentinel_tcp_connect "$host" "$port" "3"
 }
 
 _waga_sentinel_probe_tls() {
@@ -7052,34 +7057,90 @@ _waga_sentinel_can_restart() {
   return 0
 }
 
+_waga_sentinel_udp_probe() {
+  local host="$1" port="$2" proto="${3:-udp}" timeout="${4:-3}"
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$host" "$port" "$proto" "$timeout" <<'PY'
+import os, socket, sys
+host, port, proto, tout = sys.argv[1], int(sys.argv[2]), sys.argv[3].lower(), float(sys.argv[4])
+try:
+    infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_DGRAM)
+    if not infos:
+        sys.exit(1)
+    af, socktype, p, _, sa = infos[0]
+    s = socket.socket(af, socktype, p)
+    s.settimeout(tout)
+    s.connect(sa)
+    pkt = b"\xc0\x00\x00\x00\x01\x08" + os.urandom(8) + b"\x00\x00\x00" if proto == "quic" else os.urandom(16)
+    s.send(pkt)
+    try:
+        s.recv(64)
+        sys.exit(0)
+    except socket.timeout:
+        sys.exit(0)
+    except ConnectionRefusedError:
+        sys.exit(1)
+    finally:
+        s.close()
+except Exception:
+    sys.exit(1)
+PY
+}
+
 _waga_sentinel_update_sub_nodes() {
   mkdir -p "$WAGA_SENTINEL_STATE_DIR"
   local dead_file="${WAGA_SENTINEL_STATE_DIR}/dead_nodes.list"
+  local opt_dead_file="${WAGA_SENTINEL_STATE_DIR}/dead_optional_nodes.list"
   local tmp_dead="${dead_file}.tmp.$$"
+  local tmp_opt="${opt_dead_file}.tmp.$$"
   : >"$tmp_dead"
+  : >"$tmp_opt"
   if [[ ! -f "$WAGA_SUB_NODES_CONF" ]]; then
-    rm -f "$tmp_dead"
+    : >"$dead_file"
+    : >"$opt_dead_file"
+    rm -f "$tmp_dead" "$tmp_opt"
     return 0
   fi
-  local host port label
-  while IFS='|' read -r host port label || [[ -n "${host:-}" ]]; do
+  local host port transport role
+  while IFS='|' read -r host port transport role || [[ -n "${host:-}" ]]; do
     host="${host//$'\r'/}"
     port="${port//$'\r'/}"
+    transport="${transport//$'\r'/}"
+    role="${role//$'\r'/}"
     host="${host#"${host%%[![:space:]]*}"}"
     host="${host%"${host##*[![:space:]]}"}"
     port="${port#"${port%%[![:space:]]*}"}"
     port="${port%"${port##*[![:space:]]}"}"
+    transport="${transport#"${transport%%[![:space:]]*}"}"
+    transport="${transport%"${transport##*[![:space:]]}"}"
+    role="${role#"${role%%[![:space:]]*}"}"
+    role="${role%"${role##*[![:space:]]}"}"
     [[ -z "$host" || "$host" == \#* ]] && continue
     port="${port:-443}"
+    transport="${transport:-tcp}"
     if ! _waga_sentinel_valid_endpoint "$host" "$port"; then
       echo "invalid_node_entry" >>"$tmp_dead"
       continue
     fi
-    if ! _waga_sentinel_tcp_connect "$host" "$port" "4"; then
-      echo "$host" >>"$tmp_dead"
+    local alive=0
+    case "${transport,,}" in
+      udp|quic)
+        _waga_sentinel_udp_probe "$host" "$port" "${transport,,}" "3" && alive=1 || alive=0
+        ;;
+      *)
+        _waga_sentinel_tcp_connect "$host" "$port" "4" && alive=1 || alive=0
+        ;;
+    esac
+    if (( alive == 0 )); then
+      if [[ "${role,,}" == "optional" || "${role,,}" == "backup" ]]; then
+        echo "$host" >>"$tmp_opt"
+      else
+        echo "$host" >>"$tmp_dead"
+      fi
     fi
   done <"$WAGA_SUB_NODES_CONF"
   mv -f "$tmp_dead" "$dead_file"
+  mv -f "$tmp_opt" "$opt_dead_file"
 }
 
 _waga_sentinel_check_integrity() {
@@ -7189,16 +7250,21 @@ waga_sentinel_run() {
 
   # --- Level 2: Separate TCP & UDP Socket Diagnostics ---
   if (( xray_proc == 1 )); then
-    local tcp_ports udp_ports
-    tcp_ports=$({ ss -H -tlnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
+    local tcp_endpoints udp_ports
+    tcp_endpoints=$({ ss -H -tlnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sort -u)
     udp_ports=$({ ss -H -ulnp 2>/dev/null | grep -i xray || true; } | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
-    if [[ -z "$tcp_ports" ]]; then
+    if [[ -z "$tcp_endpoints" ]]; then
       issues+=("xray_no_tcp_ports")
       l2_tcp_ok=0
     else
-      local p
-      for p in $tcp_ports; do
-        if ! _waga_sentinel_probe_local "$p"; then
+      local ep bind_ip p
+      for ep in $tcp_endpoints; do
+        p="${ep##*:}"
+        bind_ip="${ep%:*}"
+        bind_ip="${bind_ip#[}"
+        bind_ip="${bind_ip%]}"
+        [[ -z "$bind_ip" || "$bind_ip" == "0.0.0.0" || "$bind_ip" == "*" || "$bind_ip" == "::" ]] && bind_ip="127.0.0.1"
+        if ! _waga_sentinel_probe_local "$p" "$bind_ip"; then
           issues+=("xray_tcp_port_${p}_unresponsive")
           l2_tcp_ok=0
         fi
@@ -7325,6 +7391,7 @@ waga_sentinel_run() {
 }
 
 # --- Bundled lib: user_wizard.sh ---
+# shellcheck shell=bash
 # ==============================================================================
 # WAGA Module: 1-Screen Client Creation Wizard (`waga user add`) + QR (v1.5.5)
 # ==============================================================================
@@ -7430,6 +7497,7 @@ PY
 }
 
 # --- Bundled module: notify.sh ---
+# shellcheck shell=bash
 # ==============================================================================
 # WAGA Module: Hardened Telegram Alerts, Configurator & Secret-Safe Backup v1.5.7
 # ==============================================================================
@@ -7538,10 +7606,10 @@ _waga_create_encrypted_backup_archive() {
   stage="$(mktemp -d "${out_dir}/.stage.XXXXXX")" || return 1
   ts="$(date +%Y%m%d-%H%M%S)"
   raw_tar="${stage}/waga-backup-${ts}.tar.gz"
-  enc_file="${out_dir}/waga-backup-${ts}.tar.gz.enc"
+  enc_file="${out_dir}/waga-backup-${ts}.tar.gz.gcm"
 
   if [[ -f /etc/x-ui/x-ui.db ]]; then
-    python3 -c '
+    if ! python3 -c '
 import sqlite3, sys
 src = sqlite3.connect("/etc/x-ui/x-ui.db", timeout=15.0)
 dst = sqlite3.connect(sys.argv[1])
@@ -7550,7 +7618,12 @@ try:
 finally:
     dst.close()
     src.close()
-' "${stage}/x-ui.db" 2>/dev/null || cp -f /etc/x-ui/x-ui.db "${stage}/x-ui.db"
+' "${stage}/x-ui.db" 2>/dev/null; then
+      rm -rf "$stage"
+      echo "ERROR: SQLite Online Backup API завершился ошибкой — резервная копия отменена." >&2
+      declare -F waga_tg_send >/dev/null 2>&1 && waga_tg_send "🚨 WAGA Backup: ошибка SQLite Online Backup API (x-ui.db), копия не создана." || true
+      return 1
+    fi
   fi
 
   [[ -d /etc/waga ]] && cp -a /etc/waga "${stage}/etc-waga"
@@ -7561,15 +7634,15 @@ finally:
   rm -rf "$stage"
 
   local keep_days="${BACKUP_RETENTION_DAYS:-14}"
-  find "$out_dir" -maxdepth 1 -type f -name 'waga-backup-*.enc' -mtime "+${keep_days}" -delete 2>/dev/null || true
+  find "$out_dir" -maxdepth 1 -type f \( -name 'waga-backup-*.gcm' -o -name 'waga-backup-*.enc' \) -mtime "+${keep_days}" -delete 2>/dev/null || true
   printf '%s\n' "$enc_file"
 }
 
 _waga_tg_backup() {
-  local chat_id="${1:-}"
-  local token="${2:-}"
-  [[ -n "$chat_id" ]] && export TG_CHAT_ID="$chat_id"
-  [[ -n "$token" ]] && export TG_BOT_TOKEN="$token"
+  if [[ $# -gt 0 ]]; then
+    echo "ERROR: Передача TG_BOT_TOKEN/TG_CHAT_ID через аргументы запрещена. Используйте /etc/waga/tg.env." >&2
+    return 1
+  fi
   _waga_create_encrypted_backup_archive /var/backups/waga "${WAGA_BACKUP_KEY_FILE:-/etc/waga/backup.key}" >/dev/null
 }
 
@@ -7684,6 +7757,7 @@ WAGA_MANDATORY_RELEASE_FILES=(
   "scripts/waga-sub.py"
   "tools/backup_crypto.py"
   "tools/core-compat.sh"
+    "tools/waga_bot.py"
   "data/domains.json"
   "data/routing.json"
 )
@@ -8144,6 +8218,31 @@ _waga_bot_toggle() {
       printf '\n[!] Сначала настройте Bot Token и Chat ID (пункт 1).\n'
       return 1
     fi
+    if ! id -u waga-bot >/dev/null 2>&1; then
+      useradd --system --no-create-home --shell /usr/sbin/nologin waga-bot 2>/dev/null || true
+    fi
+    install -d -m 0755 /usr/local/libexec
+    cat > /usr/local/libexec/waga-bot-helper <<'HELPER'
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+  restart-xui) exec /bin/systemctl restart x-ui ;;
+  restart-waga-sub) exec /bin/systemctl restart waga-sub ;;
+  tg-backup) exec /usr/local/bin/waga --tg-backup ;;
+  *) echo "Forbidden action" >&2; exit 2 ;;
+esac
+HELPER
+    chown root:root /usr/local/libexec/waga-bot-helper
+    chmod 0755 /usr/local/libexec/waga-bot-helper
+    if [[ -d /etc/sudoers.d ]]; then
+      printf 'waga-bot ALL=(root) NOPASSWD: /usr/local/libexec/waga-bot-helper *\n' > /etc/sudoers.d/waga-bot
+      chmod 0440 /etc/sudoers.d/waga-bot
+    fi
+    if id -u waga-bot >/dev/null 2>&1; then
+      chown root:waga-bot /etc/waga /etc/waga/tg.env /var/lib/waga 2>/dev/null || true
+      chmod 0750 /etc/waga /var/lib/waga 2>/dev/null || true
+      chmod 0640 /etc/waga/tg.env 2>/dev/null || true
+    fi
     cat > /etc/systemd/system/waga-bot.service <<'EOF'
 [Unit]
 Description=WAGA Two-Way Telegram Command Bot
@@ -8152,12 +8251,16 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/waga --bot
+User=waga-bot
+Group=waga-bot
+ExecStart=/usr/bin/python3 /usr/local/share/waga/tools/waga_bot.py
 Restart=always
 RestartSec=5
-NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/waga /var/backups /var/log /run/waga /tmp /var/lib/waga
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE
+ReadWritePaths=/var/lib/waga /tmp
 
 [Install]
 WantedBy=multi-user.target
@@ -8361,7 +8464,11 @@ _waga_sentinel_mode_set() {
 
 _waga_sentinel_cli_dispatch() {
   local action="${1:-auto}"
-  local mode="${WAGA_SENTINEL_MODE:-notify}"
+  local mode="${WAGA_SENTINEL_MODE:-}"
+  if [[ -z "$mode" ]] && declare -F _waga_sentinel_mode_get >/dev/null 2>&1; then
+    mode="$(_waga_sentinel_mode_get)"
+  fi
+  : "${mode:=notify}"
   case "$action" in
     check)
       WAGA_SENTINEL_ACTION="check" waga_sentinel_run check
@@ -8414,7 +8521,7 @@ _waga_sentinel_cli_dispatch() {
       case "$mode" in
         disabled) return 0 ;;
         automatic) _waga_sentinel_cli_dispatch heal ;;
-        *) _waga_sentinel_cli_dispatch check ;;
+        monitor|notify|*) WAGA_SENTINEL_ACTION="check" waga_sentinel_run check ;;
       esac
       return $?
       ;;
