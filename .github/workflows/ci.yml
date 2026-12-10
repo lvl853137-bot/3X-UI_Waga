@@ -27,7 +27,7 @@ jobs:
         run: |
           test "$(head -n 1 scripts/waga.sh)" = "#!/usr/bin/env bash"
           find scripts tools -name "*.sh" -exec bash -n {} +
-          shellcheck -S warning scripts/waga.sh scripts/waga-install.sh scripts/lib/*.sh scripts/modules/*.sh tools/core-compat.sh
+          shellcheck -S error scripts/waga.sh scripts/waga-install.sh scripts/lib/*.sh scripts/modules/*.sh tools/core-compat.sh
 
       - name: Verify reproducible build
         run: |

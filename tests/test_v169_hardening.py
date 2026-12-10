@@ -2,6 +2,7 @@ import hashlib
 import os
 import shutil
 import sqlite3
+import sys
 import subprocess
 from pathlib import Path
 
@@ -230,7 +231,7 @@ def test_0040_backup_cli_token_blocked_and_sqlite_python_fallback(tmp_path: Path
 
     enc_gcm = tmp_path / "backup.tar.gz.gcm"
     subprocess.run(
-        ["python", str(ROOT / "tools/backup_crypto.py"), "encrypt", "-i", str(raw_tar), "-o", str(enc_gcm), "-k", str(key_file)],
+        [sys.executable, str(ROOT / "tools/backup_crypto.py"), "encrypt", "-i", str(raw_tar), "-o", str(enc_gcm), "-k", str(key_file)],
         check=True,
     )
 
@@ -260,7 +261,7 @@ def test_0040_backup_cli_token_blocked_and_sqlite_python_fallback(tmp_path: Path
         tf.add(bad_db, arcname="x-ui.db")
     bad_gcm = tmp_path / "bad.tar.gz.gcm"
     subprocess.run(
-        ["python", str(ROOT / "tools/backup_crypto.py"), "encrypt", "-i", str(bad_tar), "-o", str(bad_gcm), "-k", str(key_file)],
+        [sys.executable, str(ROOT / "tools/backup_crypto.py"), "encrypt", "-i", str(bad_tar), "-o", str(bad_gcm), "-k", str(key_file)],
         check=True,
     )
     res_bad = _run_bash(
