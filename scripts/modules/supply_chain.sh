@@ -76,9 +76,6 @@ waga_verify_release_bundle() {
     return 1
   }
 
-  if declare -F _waga_sync_allowed_signers >/dev/null 2>&1; then
-    _waga_sync_allowed_signers /etc/waga/allowed_signers 2>/dev/null || true
-  fi
   local signers_tmp
   signers_tmp=$(mktemp /tmp/waga_signers.XXXXXX) || return 1
   waga_prepare_allowed_signers "$signers_tmp"
@@ -112,6 +109,50 @@ waga_verify_release_bundle() {
   target_ver=$(tr -d ' \t\r\n' <"${stage_dir}/VERSION")
   waga_check_not_downgrade "$current_ver" "$target_ver" "$allow_downgrade" || return 1
 
+  if [[ -f "${stage_dir}/allowed_signers.next" || -f "${stage_dir}/allowed_signers.next.sig" ]]; then
+    local cur_trust_tmp
+    cur_trust_tmp=$(mktemp /tmp/waga_trust_cur.XXXXXX) || return 1
+    waga_prepare_allowed_signers "$cur_trust_tmp"
+    if ! waga_migrate_allowed_signers "$cur_trust_tmp" "${stage_dir}/allowed_signers.next" "${stage_dir}/allowed_signers.next.sig" "${WAGA_ALLOWED_SIGNERS_FILE:-/etc/waga/allowed_signers}"; then
+      rm -f "$cur_trust_tmp"
+      return 1
+    fi
+    rm -f "$cur_trust_tmp"
+  fi
+
+  return 0
+}
+
+waga_migrate_allowed_signers() {
+  # Args: <current_signers_file> <next_signers_file> <next_sig_file> [target_signers_file]
+  local cur_signers="$1"
+  local next_signers="$2"
+  local next_sig="$3"
+  local target_signers="${4:-/etc/waga/allowed_signers}"
+  local signer_id="${WAGA_SIG_ID:-${WAGA_SIGNER_IDENTITY:-waga-release@3x-ui-waga}}"
+
+  [[ -s "$cur_signers" ]] || { echo "SECURITY ERROR: Отсутствует текущий доверенный файл ключей: ${cur_signers}" >&2; return 1; }
+  [[ -s "$next_signers" && -s "$next_sig" ]] || { echo "SECURITY ERROR: Отсутствуют allowed_signers.next или подпись ротации." >&2; return 1; }
+  command -v ssh-keygen >/dev/null 2>&1 || { echo "SECURITY ERROR: Требуется ssh-keygen (OpenSSH)." >&2; return 1; }
+
+  if ! grep -Eq '^[[:space:]]*[^#[:space:]]+[[:space:]]+ssh-ed25519[[:space:]]+AAAA[A-Za-z0-9+/=]+' "$next_signers"; then
+    echo "SECURITY ERROR: Некорректный формат нового файла ключей." >&2
+    return 1
+  fi
+
+  if ! ssh-keygen -Y verify -f "$cur_signers" -I "$signer_id" -n "waga-key-rotation" -s "$next_sig" <"$next_signers" >/dev/null 2>&1; then
+    echo "SECURITY ERROR: Миграция ключей отклонена — подпись не подтверждена действующим ключом!" >&2
+    return 1
+  fi
+
+  local dst_dir tmp_s
+  dst_dir="$(dirname "$target_signers")"
+  mkdir -p "$dst_dir" 2>/dev/null || return 1
+  tmp_s="$(mktemp "${target_signers}.tmp.XXXXXX")" || return 1
+  tr -d '\r' <"$next_signers" >"$tmp_s"
+  chmod 0644 "$tmp_s"
+  chown root:root "$tmp_s" 2>/dev/null || true
+  mv -f "$tmp_s" "$target_signers"
   return 0
 }
 

@@ -1191,9 +1191,10 @@ def _waga_start_probe_daemon() -> None:
 
 
 def _waga_filter_clash_yaml_nodes(text: str, dead_hosts: set[str]) -> str | None:
-    """Фильтрует недоступные серверы в Clash/Mihomo YAML, сохраняя остальные секции."""
+    """Фильтрует недоступные серверы в Clash/Mihomo YAML с проверкой целостности групп и правил."""
     if not dead_hosts or "proxies:" not in text:
         return None
+    builtin_targets = {"DIRECT", "REJECT", "PASS", "COMPATIBLE", "GLOBAL"}
     try:
         import yaml as _waga_yaml  # type: ignore
 
@@ -1202,7 +1203,7 @@ def _waga_filter_clash_yaml_nodes(text: str, dead_hosts: set[str]) -> str | None
             return None
         orig_proxies = doc["proxies"]
         kept = []
-        removed_names = set()
+        removed_names: set[str] = set()
         for item in orig_proxies:
             if isinstance(item, dict):
                 srv = str(item.get("server", "")).strip().lower()
@@ -1214,38 +1215,80 @@ def _waga_filter_clash_yaml_nodes(text: str, dead_hosts: set[str]) -> str | None
         if not kept or len(kept) == len(orig_proxies):
             return None
         doc["proxies"] = kept
+
+        all_removed_groups: set[str] = set()
         if removed_names and isinstance(doc.get("proxy-groups"), list):
             empty_groups: set[str] = set()
             kept_groups = []
             for grp in doc["proxy-groups"]:
                 if not isinstance(grp, dict) or not isinstance(grp.get("proxies"), list):
-                    kept_groups.append(grp)
-                    continue
+                    return None
                 filtered_grp = [p for p in grp["proxies"] if str(p) not in removed_names]
                 if filtered_grp:
                     grp["proxies"] = filtered_grp
                     kept_groups.append(grp)
                 elif grp.get("name"):
-                    empty_groups.add(str(grp["name"]))
+                    gname = str(grp["name"])
+                    empty_groups.add(gname)
+                    all_removed_groups.add(gname)
+                else:
+                    return None
             while empty_groups:
                 newly_empty: set[str] = set()
                 next_groups = []
                 for grp in kept_groups:
                     if not isinstance(grp, dict) or not isinstance(grp.get("proxies"), list):
-                        next_groups.append(grp)
-                        continue
+                        return None
                     filtered_grp = [p for p in grp["proxies"] if str(p) not in empty_groups]
                     if filtered_grp:
                         grp["proxies"] = filtered_grp
                         next_groups.append(grp)
                     elif grp.get("name"):
-                        newly_empty.add(str(grp["name"]))
+                        gname = str(grp["name"])
+                        newly_empty.add(gname)
+                        all_removed_groups.add(gname)
+                    else:
+                        return None
                 kept_groups = next_groups
                 empty_groups = newly_empty
+            if doc["proxy-groups"] and not kept_groups:
+                return None
             doc["proxy-groups"] = kept_groups
+
+        valid_proxy_names = {
+            str(item["name"]) for item in kept if isinstance(item, dict) and item.get("name")
+        }
+        valid_group_names = set()
+        if isinstance(doc.get("proxy-groups"), list):
+            for grp in doc["proxy-groups"]:
+                if not isinstance(grp, dict) or not grp.get("name"):
+                    return None
+                valid_group_names.add(str(grp["name"]))
+
+        valid_targets = builtin_targets | valid_proxy_names | valid_group_names
+        if isinstance(doc.get("proxy-groups"), list):
+            for grp in doc["proxy-groups"]:
+                plist = grp.get("proxies")
+                if not isinstance(plist, list) or not plist:
+                    return None
+                if any(str(member) not in valid_targets for member in plist):
+                    return None
+
+        invalid_targets = removed_names | all_removed_groups
+        if invalid_targets and isinstance(doc.get("rules"), list):
+            for rule in doc["rules"]:
+                if not isinstance(rule, str):
+                    continue
+                parts = [p.strip() for p in rule.split(",")]
+                if len(parts) >= 2:
+                    policy = parts[-2] if parts[-1].lower() == "no-resolve" and len(parts) >= 3 else parts[-1]
+                    if policy in invalid_targets or policy not in valid_targets:
+                        return None
+
         return _waga_yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
     except ImportError:
-        # Fallback парсер блока proxies: без PyYAML
+        if "proxy-groups:" in text:
+            return None
         lines = text.splitlines()
         out: list[str] = []
         in_proxies = False

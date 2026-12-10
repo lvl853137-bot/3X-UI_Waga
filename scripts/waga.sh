@@ -49,7 +49,7 @@ _waga_render_main_menu() {
 # [v1.6.3] deferred --source-only exit until EOF after all functions are loaded
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.6.8"
+WAGA_VERSION="1.6.9"
 
 # >>> WAGA_VERIFIED_RELEASE_V163_START >>>
 WAGA_SIG_NS="waga-release"
@@ -7057,48 +7057,57 @@ _waga_sentinel_can_restart() {
   return 0
 }
 
+# Коды возврата зондов узлов:
+#   0 = HEALTHY (подтверждено TCP/TLS handshake)
+#   1 = OFFLINE (явный отказ/недоступность TCP/TLS или некорректный адрес)
+#   2 = UNKNOWN (UDP/QUIC/Hysteria2/AmneziaWG без нативного handshake-клиента)
 _waga_sentinel_udp_probe() {
-  local host="$1" port="$2" proto="${3:-udp}" timeout="${4:-3}"
-  command -v python3 >/dev/null 2>&1 || return 1
-  python3 - "$host" "$port" "$proto" "$timeout" <<'PY'
-import os, socket, sys
-host, port, proto, tout = sys.argv[1], int(sys.argv[2]), sys.argv[3].lower(), float(sys.argv[4])
-try:
-    infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_DGRAM)
-    if not infos:
-        sys.exit(1)
-    af, socktype, p, _, sa = infos[0]
-    s = socket.socket(af, socktype, p)
-    s.settimeout(tout)
-    s.connect(sa)
-    pkt = b"\xc0\x00\x00\x00\x01\x08" + os.urandom(8) + b"\x00\x00\x00" if proto == "quic" else os.urandom(16)
-    s.send(pkt)
-    try:
-        s.recv(64)
-        sys.exit(0)
-    except socket.timeout:
-        sys.exit(0)
-    except ConnectionRefusedError:
-        sys.exit(1)
-    finally:
-        s.close()
-except Exception:
-    sys.exit(1)
-PY
+  local host="$1" port="$2"
+  _waga_sentinel_valid_endpoint "$host" "$port" || return 1
+  return 2
+}
+
+_waga_sentinel_probe_node() {
+  local host="$1" port="$2" transport="${3:-tcp}" sni="${4:-$1}"
+  _waga_sentinel_valid_endpoint "$host" "$port" || return 1
+  case "${transport,,}" in
+    udp|quic|hysteria2|hy2|tuic|wireguard|wg|amneziawg|awg|awg3)
+      _waga_sentinel_udp_probe "$host" "$port"
+      return $?
+      ;;
+    tls)
+      if _waga_sentinel_probe_tls "$host" "$port" "$sni"; then
+        return 0
+      fi
+      return 1
+      ;;
+    *)
+      if _waga_sentinel_tcp_connect "$host" "$port" "4"; then
+        return 0
+      fi
+      return 1
+      ;;
+  esac
 }
 
 _waga_sentinel_update_sub_nodes() {
   mkdir -p "$WAGA_SENTINEL_STATE_DIR"
+  chmod 0755 "$WAGA_SENTINEL_STATE_DIR" 2>/dev/null || true
   local dead_file="${WAGA_SENTINEL_STATE_DIR}/dead_nodes.list"
   local opt_dead_file="${WAGA_SENTINEL_STATE_DIR}/dead_optional_nodes.list"
+  local unknown_file="${WAGA_SENTINEL_STATE_DIR}/unknown_nodes.list"
   local tmp_dead="${dead_file}.tmp.$$"
   local tmp_opt="${opt_dead_file}.tmp.$$"
+  local tmp_unk="${unknown_file}.tmp.$$"
   : >"$tmp_dead"
   : >"$tmp_opt"
+  : >"$tmp_unk"
   if [[ ! -f "$WAGA_SUB_NODES_CONF" ]]; then
     : >"$dead_file"
     : >"$opt_dead_file"
-    rm -f "$tmp_dead" "$tmp_opt"
+    : >"$unknown_file"
+    chmod 0644 "$dead_file" "$opt_dead_file" "$unknown_file" 2>/dev/null || true
+    rm -f "$tmp_dead" "$tmp_opt" "$tmp_unk"
     return 0
   fi
   local host port transport role
@@ -7122,16 +7131,11 @@ _waga_sentinel_update_sub_nodes() {
       echo "invalid_node_entry" >>"$tmp_dead"
       continue
     fi
-    local alive=0
-    case "${transport,,}" in
-      udp|quic)
-        _waga_sentinel_udp_probe "$host" "$port" "${transport,,}" "3" && alive=1 || alive=0
-        ;;
-      *)
-        _waga_sentinel_tcp_connect "$host" "$port" "4" && alive=1 || alive=0
-        ;;
-    esac
-    if (( alive == 0 )); then
+    local probe_rc=0
+    _waga_sentinel_probe_node "$host" "$port" "${transport,,}" "$host" || probe_rc=$?
+    if (( probe_rc == 2 )); then
+      echo "${host}|${port}|${transport,,}|UNKNOWN" >>"$tmp_unk"
+    elif (( probe_rc != 0 )); then
       if [[ "${role,,}" == "optional" || "${role,,}" == "backup" ]]; then
         echo "$host" >>"$tmp_opt"
       else
@@ -7139,8 +7143,10 @@ _waga_sentinel_update_sub_nodes() {
       fi
     fi
   done <"$WAGA_SUB_NODES_CONF"
+  chmod 0644 "$tmp_dead" "$tmp_opt" "$tmp_unk" 2>/dev/null || true
   mv -f "$tmp_dead" "$dead_file"
   mv -f "$tmp_opt" "$opt_dead_file"
+  mv -f "$tmp_unk" "$unknown_file"
 }
 
 _waga_sentinel_check_integrity() {
@@ -7819,9 +7825,6 @@ waga_verify_release_bundle() {
     return 1
   }
 
-  if declare -F _waga_sync_allowed_signers >/dev/null 2>&1; then
-    _waga_sync_allowed_signers /etc/waga/allowed_signers 2>/dev/null || true
-  fi
   local signers_tmp
   signers_tmp=$(mktemp /tmp/waga_signers.XXXXXX) || return 1
   waga_prepare_allowed_signers "$signers_tmp"
@@ -7855,6 +7858,50 @@ waga_verify_release_bundle() {
   target_ver=$(tr -d ' \t\r\n' <"${stage_dir}/VERSION")
   waga_check_not_downgrade "$current_ver" "$target_ver" "$allow_downgrade" || return 1
 
+  if [[ -f "${stage_dir}/allowed_signers.next" || -f "${stage_dir}/allowed_signers.next.sig" ]]; then
+    local cur_trust_tmp
+    cur_trust_tmp=$(mktemp /tmp/waga_trust_cur.XXXXXX) || return 1
+    waga_prepare_allowed_signers "$cur_trust_tmp"
+    if ! waga_migrate_allowed_signers "$cur_trust_tmp" "${stage_dir}/allowed_signers.next" "${stage_dir}/allowed_signers.next.sig" "${WAGA_ALLOWED_SIGNERS_FILE:-/etc/waga/allowed_signers}"; then
+      rm -f "$cur_trust_tmp"
+      return 1
+    fi
+    rm -f "$cur_trust_tmp"
+  fi
+
+  return 0
+}
+
+waga_migrate_allowed_signers() {
+  # Args: <current_signers_file> <next_signers_file> <next_sig_file> [target_signers_file]
+  local cur_signers="$1"
+  local next_signers="$2"
+  local next_sig="$3"
+  local target_signers="${4:-/etc/waga/allowed_signers}"
+  local signer_id="${WAGA_SIG_ID:-${WAGA_SIGNER_IDENTITY:-waga-release@3x-ui-waga}}"
+
+  [[ -s "$cur_signers" ]] || { echo "SECURITY ERROR: Отсутствует текущий доверенный файл ключей: ${cur_signers}" >&2; return 1; }
+  [[ -s "$next_signers" && -s "$next_sig" ]] || { echo "SECURITY ERROR: Отсутствуют allowed_signers.next или подпись ротации." >&2; return 1; }
+  command -v ssh-keygen >/dev/null 2>&1 || { echo "SECURITY ERROR: Требуется ssh-keygen (OpenSSH)." >&2; return 1; }
+
+  if ! grep -Eq '^[[:space:]]*[^#[:space:]]+[[:space:]]+ssh-ed25519[[:space:]]+AAAA[A-Za-z0-9+/=]+' "$next_signers"; then
+    echo "SECURITY ERROR: Некорректный формат нового файла ключей." >&2
+    return 1
+  fi
+
+  if ! ssh-keygen -Y verify -f "$cur_signers" -I "$signer_id" -n "waga-key-rotation" -s "$next_sig" <"$next_signers" >/dev/null 2>&1; then
+    echo "SECURITY ERROR: Миграция ключей отклонена — подпись не подтверждена действующим ключом!" >&2
+    return 1
+  fi
+
+  local dst_dir tmp_s
+  dst_dir="$(dirname "$target_signers")"
+  mkdir -p "$dst_dir" 2>/dev/null || return 1
+  tmp_s="$(mktemp "${target_signers}.tmp.XXXXXX")" || return 1
+  tr -d '\r' <"$next_signers" >"$tmp_s"
+  chmod 0644 "$tmp_s"
+  chown root:root "$tmp_s" 2>/dev/null || true
+  mv -f "$tmp_s" "$target_signers"
   return 0
 }
 

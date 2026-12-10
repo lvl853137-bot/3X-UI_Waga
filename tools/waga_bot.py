@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""WAGA Two-Way Telegram Command Bot (v1.6.8 hardened)."""
+"""WAGA Two-Way Telegram Command Bot (v1.6.9 hardened)."""
 import json
 import os
 import subprocess
+import sys
 import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 DEAD_NODES_PATH = Path(os.environ.get("WAGA_DEAD_NODES_FILE", "/var/lib/waga/sentinel/dead_nodes.list"))
-OFFSET_PATH = Path(os.environ.get("WAGA_BOT_OFFSET_FILE", "/var/lib/waga/bot_offset"))
+OFFSET_PATH = Path(os.environ.get("WAGA_BOT_OFFSET_FILE", "/var/lib/waga-bot/bot_offset"))
 HELPER_BIN = os.environ.get("WAGA_BOT_HELPER", "/usr/local/libexec/waga-bot-helper")
 
 
@@ -24,14 +25,24 @@ def load_offset() -> int:
     return 0
 
 
-def save_offset(offset: int) -> None:
+def save_offset(offset: int) -> bool:
+    tmp = OFFSET_PATH.with_name(f".{OFFSET_PATH.name}.tmp.{os.getpid()}")
     try:
         OFFSET_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = OFFSET_PATH.with_name(f".{OFFSET_PATH.name}.tmp.{os.getpid()}")
-        tmp.write_text(f"{int(offset)}\n", encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(f"{int(offset)}\n")
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, OFFSET_PATH)
-    except Exception:
-        pass
+        return True
+    except Exception as exc:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        print(f"[waga-bot] ERROR: failed to persist offset to {OFFSET_PATH}: {exc}", file=sys.stderr, flush=True)
+        return False
 
 
 def load_tg_config():

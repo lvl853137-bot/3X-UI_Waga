@@ -77,48 +77,57 @@ _waga_sentinel_can_restart() {
   return 0
 }
 
+# Коды возврата зондов узлов:
+#   0 = HEALTHY (подтверждено TCP/TLS handshake)
+#   1 = OFFLINE (явный отказ/недоступность TCP/TLS или некорректный адрес)
+#   2 = UNKNOWN (UDP/QUIC/Hysteria2/AmneziaWG без нативного handshake-клиента)
 _waga_sentinel_udp_probe() {
-  local host="$1" port="$2" proto="${3:-udp}" timeout="${4:-3}"
-  command -v python3 >/dev/null 2>&1 || return 1
-  python3 - "$host" "$port" "$proto" "$timeout" <<'PY'
-import os, socket, sys
-host, port, proto, tout = sys.argv[1], int(sys.argv[2]), sys.argv[3].lower(), float(sys.argv[4])
-try:
-    infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_DGRAM)
-    if not infos:
-        sys.exit(1)
-    af, socktype, p, _, sa = infos[0]
-    s = socket.socket(af, socktype, p)
-    s.settimeout(tout)
-    s.connect(sa)
-    pkt = b"\xc0\x00\x00\x00\x01\x08" + os.urandom(8) + b"\x00\x00\x00" if proto == "quic" else os.urandom(16)
-    s.send(pkt)
-    try:
-        s.recv(64)
-        sys.exit(0)
-    except socket.timeout:
-        sys.exit(0)
-    except ConnectionRefusedError:
-        sys.exit(1)
-    finally:
-        s.close()
-except Exception:
-    sys.exit(1)
-PY
+  local host="$1" port="$2"
+  _waga_sentinel_valid_endpoint "$host" "$port" || return 1
+  return 2
+}
+
+_waga_sentinel_probe_node() {
+  local host="$1" port="$2" transport="${3:-tcp}" sni="${4:-$1}"
+  _waga_sentinel_valid_endpoint "$host" "$port" || return 1
+  case "${transport,,}" in
+    udp|quic|hysteria2|hy2|tuic|wireguard|wg|amneziawg|awg|awg3)
+      _waga_sentinel_udp_probe "$host" "$port"
+      return $?
+      ;;
+    tls)
+      if _waga_sentinel_probe_tls "$host" "$port" "$sni"; then
+        return 0
+      fi
+      return 1
+      ;;
+    *)
+      if _waga_sentinel_tcp_connect "$host" "$port" "4"; then
+        return 0
+      fi
+      return 1
+      ;;
+  esac
 }
 
 _waga_sentinel_update_sub_nodes() {
   mkdir -p "$WAGA_SENTINEL_STATE_DIR"
+  chmod 0755 "$WAGA_SENTINEL_STATE_DIR" 2>/dev/null || true
   local dead_file="${WAGA_SENTINEL_STATE_DIR}/dead_nodes.list"
   local opt_dead_file="${WAGA_SENTINEL_STATE_DIR}/dead_optional_nodes.list"
+  local unknown_file="${WAGA_SENTINEL_STATE_DIR}/unknown_nodes.list"
   local tmp_dead="${dead_file}.tmp.$$"
   local tmp_opt="${opt_dead_file}.tmp.$$"
+  local tmp_unk="${unknown_file}.tmp.$$"
   : >"$tmp_dead"
   : >"$tmp_opt"
+  : >"$tmp_unk"
   if [[ ! -f "$WAGA_SUB_NODES_CONF" ]]; then
     : >"$dead_file"
     : >"$opt_dead_file"
-    rm -f "$tmp_dead" "$tmp_opt"
+    : >"$unknown_file"
+    chmod 0644 "$dead_file" "$opt_dead_file" "$unknown_file" 2>/dev/null || true
+    rm -f "$tmp_dead" "$tmp_opt" "$tmp_unk"
     return 0
   fi
   local host port transport role
@@ -142,16 +151,11 @@ _waga_sentinel_update_sub_nodes() {
       echo "invalid_node_entry" >>"$tmp_dead"
       continue
     fi
-    local alive=0
-    case "${transport,,}" in
-      udp|quic)
-        _waga_sentinel_udp_probe "$host" "$port" "${transport,,}" "3" && alive=1 || alive=0
-        ;;
-      *)
-        _waga_sentinel_tcp_connect "$host" "$port" "4" && alive=1 || alive=0
-        ;;
-    esac
-    if (( alive == 0 )); then
+    local probe_rc=0
+    _waga_sentinel_probe_node "$host" "$port" "${transport,,}" "$host" || probe_rc=$?
+    if (( probe_rc == 2 )); then
+      echo "${host}|${port}|${transport,,}|UNKNOWN" >>"$tmp_unk"
+    elif (( probe_rc != 0 )); then
       if [[ "${role,,}" == "optional" || "${role,,}" == "backup" ]]; then
         echo "$host" >>"$tmp_opt"
       else
@@ -159,8 +163,10 @@ _waga_sentinel_update_sub_nodes() {
       fi
     fi
   done <"$WAGA_SUB_NODES_CONF"
+  chmod 0644 "$tmp_dead" "$tmp_opt" "$tmp_unk" 2>/dev/null || true
   mv -f "$tmp_dead" "$dead_file"
   mv -f "$tmp_opt" "$opt_dead_file"
+  mv -f "$tmp_unk" "$unknown_file"
 }
 
 _waga_sentinel_check_integrity() {
