@@ -201,13 +201,22 @@ _waga_verify_deployed_assets() {
   done
 
   bash -n "${root_prefix}/usr/local/bin/waga" "${root_prefix}/usr/local/bin/waga-install" "${root_prefix}/usr/local/share/waga/tools/core-compat.sh" >/dev/null 2>&1 || return 1
-  if command -v python3 >/dev/null 2>&1; then
-    python3 -m py_compile       "${root_prefix}/usr/local/lib/waga-sub/waga_sub.py"       "${root_prefix}/usr/local/share/waga/tools/backup_crypto.py"       "${root_prefix}/usr/local/share/waga/tools/waga_bot.py" >/dev/null 2>&1 || return 1
+  local py_bin=""
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
+    py_bin="python3"
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys' >/dev/null 2>&1; then
+    py_bin="python"
+  fi
+  if [[ -n "$py_bin" ]]; then
+    "$py_bin" -m py_compile \
+      "${root_prefix}/usr/local/lib/waga-sub/waga_sub.py" \
+      "${root_prefix}/usr/local/share/waga/tools/backup_crypto.py" \
+      "${root_prefix}/usr/local/share/waga/tools/waga_bot.py" >/dev/null 2>&1 || return 1
   fi
 
   local expected_ver deployed_ver
   expected_ver=$(tr -d ' \t\r\n' <"${stage_dir}/VERSION")
-  deployed_ver=$(grep -m1 -E '^(readonly[[:space:]]+)?WAGA_VERSION=' "${root_prefix}/usr/local/bin/waga" | sed -E 's/^.*WAGA_VERSION="([^"]+)".*$/\1/')
+  deployed_ver=$(grep -m1 -E '^(readonly[[:space:]]+)?WAGA_VERSION=' "${root_prefix}/usr/local/bin/waga" | sed -E "s/^.*WAGA_VERSION=['\"]?([^'\"[:space:]]+)['\"]?.*$/\1/")
   [[ -n "$expected_ver" && "$expected_ver" == "$deployed_ver" ]] || return 1
   return 0
 }
@@ -223,8 +232,17 @@ _waga_deploy_verified_assets() {
   done
 
   bash -n "${stage_dir}/scripts/waga.sh" "${stage_dir}/scripts/waga-install.sh" "${stage_dir}/tools/core-compat.sh" >/dev/null 2>&1 || return 1
-  if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import ast, sys; [ast.parse(open(p, encoding="utf-8").read()) for p in sys.argv[1:]]'       "${stage_dir}/scripts/waga-sub.py"       "${stage_dir}/tools/backup_crypto.py"       "${stage_dir}/tools/waga_bot.py" >/dev/null 2>&1 || return 1
+  local py_bin=""
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
+    py_bin="python3"
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys' >/dev/null 2>&1; then
+    py_bin="python"
+  fi
+  if [[ -n "$py_bin" ]]; then
+    "$py_bin" -c 'import ast, sys; [ast.parse(open(p, encoding="utf-8").read()) for p in sys.argv[1:]]' \
+      "${stage_dir}/scripts/waga-sub.py" \
+      "${stage_dir}/tools/backup_crypto.py" \
+      "${stage_dir}/tools/waga_bot.py" >/dev/null 2>&1 || return 1
   fi
 
   local rb_dir="${stage_dir}/.rollback"
@@ -6530,7 +6548,16 @@ _waga_tg_backup_verify() {
   tmp_dir=$(mktemp -d)
   trap 'rm -rf "$tmp_dir"' RETURN
 
-  if ! python3 /usr/local/share/waga/tools/backup_crypto.py decrypt \
+  local py_dec=""
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
+    py_dec="python3"
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys' >/dev/null 2>&1; then
+    py_dec="python"
+  else
+    echo "✗ Не найден интерпретатор Python (python3/python)." >&2
+    return 1
+  fi
+  if ! "$py_dec" /usr/local/share/waga/tools/backup_crypto.py decrypt \
       -i "$archive_file" -o "$tmp_dir/backup.tar.gz" -k "$key_file"; then
     echo "✗ Ошибка аутентификации AES-256-GCM: архив повреждён или подменён!" >&2
     return 1
