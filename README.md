@@ -1,9 +1,9 @@
 <div align="center">
 
 <!-- Обложка проекта -->
-<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.6.3" width="920" style="border-radius: 14px;" />
+<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.6.4" width="920" style="border-radius: 14px;" />
 
-<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.3</code></h1>
+<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.4</code></h1>
 
 <p>
   <strong>Автоматизированный центр развёртывания, защиты и управления личным прокси-сервером</strong><br/>
@@ -21,7 +21,7 @@
 <p>
   <a href="#-установка-одной-командой">⚡ Установка</a> &nbsp;·&nbsp;
   <a href="#-ключевые-возможности-и-архитектура">🛡 Архитектура</a> &nbsp;·&nbsp;
-  <a href="#-что-нового-в-v163">✨ Релиз v1.6.3</a> &nbsp;·&nbsp;
+  <a href="#-что-нового-в-v164">✨ Релиз v1.6.4</a> &nbsp;·&nbsp;
   <a href="#-консольный-центр-управления-waga">🖥 Интерфейс CLI</a> &nbsp;·&nbsp;
   <a href="#-протоколы-по-умолчанию">🔌 Протоколы</a> &nbsp;·&nbsp;
   <a href="#-маршрутизация-happ-и-incy-по-умолчанию">🗺 Маршрутизация</a> &nbsp;·&nbsp;
@@ -100,6 +100,15 @@ bash <(curl -fsSL https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/do
 
 ---
 
+## ✨ Что нового в `v1.6.4`
+
+- **📲 Интерактивное меню Telegram-бота и Sentinel (Раздел 4, пункт 14):**
+  - Настройка `TG_BOT_TOKEN` и `TG_CHAT_ID` с сохранением в `/etc/waga/waga.env` (`chmod 600`), отправка тестового сообщения, включение/отключение и ручной запуск диагностики Sentinel.
+- **🛡 Patch 0021 — защита движка подписок и GeoIP/GeoSite (`waga-sub.py`):**
+  - Ограничен пул рабочих потоков HTTP-сервера (`_WagaBoundedThreadingHTTPServer`), добавлены лимиты ответа для AWG (8 МБ) и `HTTPError`, подключена фильтрация недоступных узлов по `dead_nodes.list` и потокобезопасное обновление баз GeoIP/GeoSite (48 МБ).
+- **🔐 Patch 0022 — целостность обновлений и ротация ключей (Supply Chain):**
+  - Исправлен порядок аргументов `fetch_release` и пути установки при самообновлении, удалён повреждённый ключ подписи и добавлена поддержка ротации ключей (`WAGA_RELEASE_LEGACY_PUBKEY`).
+
 ## ✨ Что нового в `v1.6.3`
 
 - **🛡 4-уровневый движок Sentinel (`L1–L4`) и поюнитный анти-луп:**
@@ -120,7 +129,7 @@ bash <(curl -fsSL https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/do
 ## 🖥 Консольный центр управления `waga`
 
 <div align="center">
-  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="Консольное меню WAGA VPN v1.6.3 — Центр управления сервером" width="760" style="border-radius: 10px;" />
+  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="Консольное меню WAGA VPN v1.6.4 — Центр управления сервером" width="760" style="border-radius: 10px;" />
 </div>
 
 <br/>
