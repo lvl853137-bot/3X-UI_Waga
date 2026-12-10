@@ -1,9 +1,9 @@
 <div align="center">
 
 <!-- Обложка проекта -->
-<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.6.4" width="920" style="border-radius: 14px;" />
+<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.6.5" width="920" style="border-radius: 14px;" />
 
-<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.4</code></h1>
+<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.5</code></h1>
 
 <p>
   <strong>Автоматизированный центр развёртывания, защиты и управления личным прокси-сервером</strong><br/>
@@ -21,7 +21,7 @@
 <p>
   <a href="#-установка-одной-командой">⚡ Установка</a> &nbsp;·&nbsp;
   <a href="#-ключевые-возможности-и-архитектура">🛡 Архитектура</a> &nbsp;·&nbsp;
-  <a href="#-что-нового-в-v164">✨ Релиз v1.6.4</a> &nbsp;·&nbsp;
+  <a href="#-что-нового-в-v165">✨ Релиз v1.6.5</a> &nbsp;·&nbsp;
   <a href="#-консольный-центр-управления-waga">🖥 Интерфейс CLI</a> &nbsp;·&nbsp;
   <a href="#-протоколы-по-умолчанию">🔌 Протоколы</a> &nbsp;·&nbsp;
   <a href="#-маршрутизация-happ-и-incy-по-умолчанию">🗺 Маршрутизация</a> &nbsp;·&nbsp;
@@ -99,6 +99,15 @@ bash <(curl -fsSL https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/do
 > После завершения установки введите в терминале команду **`waga`**, чтобы открыть интерактивный центр управления сервером.
 
 ---
+
+## ✨ Что нового в `v1.6.5`
+
+- **🔧 Patch 0023 & 0024 — CLI, обновление и ротация ключей:**
+  - Исправлен `shebang` (`#!/usr/bin/env bash` на 1-й строке), пути `$tmp/scripts/waga-sub.py` в `cmd_update()`, автоматическая ротация `/etc/waga/allowed_signers` между старым и новым Ed25519-ключом, а также добавлена команда самопроверки `waga --verify`.
+- **📲 Patch 0025 — Единый `/etc/waga/tg.env`, Sentinel UDP, Cooldown и `waga-bot`:**
+  - Безопасное чтение/запись `.env` без `source`, исправлен вызов `waga_sentinel_run` и CLI `--sentinel`, добавлены функциональные UDP-проверки (`host|port|udp`), антифлуд алертов (Cooldown + уведомление о восстановлении), двусторонний бот команд (`--bot`: `/status`, `/nodes`, `/backup`, `/restart`) и ежедневные зашифрованные бэкапы в Telegram (`--tg-backup`).
+- **🛡 Patch 0026 — Отказоустойчивость подписок (`waga-sub.py`):**
+  - Семафор входящих соединений (`503` при перегрузке), фильтрация недоступных узлов в Clash/Mihomo YAML, дисковый кэш `stale-if-error` (`X-Cache: STALE` при рестарте панели), `ETag` / `304 Not Modified` и фоновый TCP+TLS SNI пробинг узлов.
 
 ## ✨ Что нового в `v1.6.4`
 

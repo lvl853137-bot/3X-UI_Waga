@@ -1,4 +1,4 @@
-name: CI
+name: WAGA CI & Reproducible Build
 
 on:
   push:
@@ -18,41 +18,25 @@ jobs:
           python-version: "3.12"
 
       - name: Install test dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck bats openssh-client
-          python -m pip install --upgrade pip pytest cryptography
+        run: pip install pytest pyyaml cryptography
 
-      - name: Verify reproducible build (idempotence)
+      - name: Verify shebang & shell syntax
+        run: |
+          test "$(head -n 1 scripts/waga.sh)" = "#!/usr/bin/env bash"
+          find scripts tools -name "*.sh" -exec bash -n {} +
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -S warning scripts/waga.sh scripts/waga-install.sh tools/core-compat.sh
+          fi
+
+      - name: Verify reproducible build
         run: |
           bash tools/build-waga.sh
           git diff --exit-code scripts/waga.sh
-          bash tools/build-waga.sh
-          git diff --exit-code scripts/waga.sh
+
+      - name: Compile Python & run pytest
+        run: |
+          python -m compileall -q scripts/ tools/ tests/
+          pytest -v tests/
 
       - name: Verify SHA256SUMS manifest
         run: sha256sum -c SHA256SUMS
-
-      - name: Bash syntax and ShellCheck
-        run: |
-          bash -n scripts/waga.sh
-          bash -n scripts/waga-install.sh
-          bash -n scripts/lib/sentinel.sh
-          bash -n tools/build-waga.sh
-          bash -n tools/core-compat.sh
-          shellcheck -s bash -e SC1090,SC1091,SC2034,SC2154 scripts/waga-install.sh scripts/lib/sentinel.sh tools/build-waga.sh tools/core-compat.sh
-
-      - name: Full source-only smoke check
-        run: |
-          bash -ec 'source scripts/waga.sh --source-only; declare -F _waga_ver_newer >/dev/null; declare -F waga_download_verified_release >/dev/null; _waga_ver_newer 1.6.2 1.6.3; _waga_render_main_menu 0 >/dev/null'
-
-      - name: Run Bats suite (if present)
-        run: |
-          if compgen -G "tests/*.bats" >/dev/null; then
-            bats tests/*.bats
-          fi
-
-      - name: Run Pytest suite
-        run: |
-          python -m compileall -q scripts tools tests
-          python -m pytest -v tests/

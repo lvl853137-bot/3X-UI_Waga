@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 WAGA_RELEASE_LEGACY_PUBKEY="AAAAC3NzaC1lZDI1NTE5AAAAIIkTEyhu1783GyWx++i4Fh3/lppN4b7GtAOLEV3JdM1M"
 # ==============================================================================
 # WAGA Module: Supply Chain Security (OpenSSH Ed25519 + Anti-Downgrade) v1.6.0
@@ -43,6 +44,7 @@ waga_check_not_downgrade() {
 
 waga_prepare_allowed_signers() {
   local out_file="$1"
+  _waga_sync_allowed_signers /etc/waga/allowed_signers 2>/dev/null || true
   if [[ -f /etc/waga/allowed_signers ]]; then
     local owner perms
     owner=$(stat -c '%u:%g' /etc/waga/allowed_signers 2>/dev/null || echo "0:0")
@@ -112,3 +114,23 @@ waga_verify_release_bundle() {
 
 # Поддержка нескольких публичных ключей Ed25519 для бесшовной плановой ротации
 WAGA_PINNED_SIGNERS_LIST="${WAGA_PINNED_SIGNERS:-$WAGA_PINNED_SIGNERS_DEFAULT}"
+_waga_sync_allowed_signers() {
+  local signers_dst="${1:-/etc/waga/allowed_signers}"
+  local dst_dir
+  dst_dir="$(dirname "$signers_dst")"
+  mkdir -p "$dst_dir" 2>/dev/null || true
+  chmod 700 "$dst_dir" 2>/dev/null || true
+
+  local cur_key="${WAGA_RELEASE_PUBKEY:-AAAAC3NzaC1lZDI1NTE5AAAAIL6jsWEgFSMHuBif6GO/eYR1b5X3rdw7y5dPh3FQV2CV}"
+  local leg_key="${WAGA_RELEASE_LEGACY_PUBKEY:-AAAAC3NzaC1lZDI1NTE5AAAAIIkTEyhu1783GyWx++i4Fh3/lppN4b7GtAOLEV3JdM1M}"
+  local tmp_s
+  tmp_s="$(mktemp "${signers_dst}.tmp.XXXXXX")"
+  [[ -f "$signers_dst" ]] && cp -f "$signers_dst" "$tmp_s"
+
+  grep -Fq "$cur_key" "$tmp_s" 2>/dev/null || printf 'waga-release ssh-ed25519 %s\n' "$cur_key" >> "$tmp_s"
+  if [[ -n "$leg_key" && "$leg_key" != "$cur_key" ]]; then
+    grep -Fq "$leg_key" "$tmp_s" 2>/dev/null || printf 'waga-release ssh-ed25519 %s\n' "$leg_key" >> "$tmp_s"
+  fi
+  chmod 644 "$tmp_s"
+  mv -f "$tmp_s" "$signers_dst"
+}

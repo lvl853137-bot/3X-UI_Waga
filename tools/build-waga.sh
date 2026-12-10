@@ -89,3 +89,30 @@ if ! cmp -s "$TMP_OUT" "$WAGA_MAIN"; then
   chmod +x "$WAGA_MAIN"
 fi
 echo "Bundled scripts/lib/*.sh and scripts/modules/*.sh into scripts/waga.sh (idempotent)"
+# WAGA_BUILD_GUARD_165: enforce shebang on line 1 & sync embedded version with VERSION
+if [[ -f VERSION ]]; then
+  _ver_sync="$(tr -d '\r\n' < VERSION)"
+  _ver_sync="${_ver_sync#v}"
+  _py_bin=""
+  for _cand in python3 python; do
+    if command -v "$_cand" >/dev/null 2>&1 && "$_cand" -c "import sys" >/dev/null 2>&1; then
+      _py_bin="$_cand"
+      break
+    fi
+  done
+  [[ -n "$_py_bin" ]] || { echo "Python interpreter not found" >&2; exit 1; }
+  "$_py_bin" - "$_ver_sync" <<'PY'
+import re, sys
+from pathlib import Path
+ver = sys.argv[1]
+p = Path("scripts/waga.sh")
+txt = p.read_text(encoding="utf-8").replace("\r\n", "\n")
+lines = txt.splitlines()
+sb = next((i for i, l in enumerate(lines) if l.strip() == "#!/usr/bin/env bash"), None)
+if sb is not None and sb > 0:
+    lines = ["#!/usr/bin/env bash"] + [l for i, l in enumerate(lines) if i != sb]
+    txt = "\n".join(lines) + "\n"
+txt = re.sub(r'(WAGA_VERSION\s*=\s*["\'])1\.6\.[0-9]+(["\'])', rf'\g<1>{ver}\g<2>', txt)
+p.write_text(txt, encoding="utf-8", newline="\n")
+PY
+fi

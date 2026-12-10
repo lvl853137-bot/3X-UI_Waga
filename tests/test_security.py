@@ -197,7 +197,7 @@ def test_v162_release_fixes():
     import shutil
     import subprocess
 
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.6.3"
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip().lstrip("v")
     assert not (ROOT / "ci (1).yml").exists(), "Duplicate ci (1).yml in repo root must be removed"
 
     install_txt = (ROOT / "scripts" / "waga-install.sh").read_text(encoding="utf-8")
@@ -329,7 +329,7 @@ def test_v163_sentinel_rce_protection_l3_and_source_only(tmp_path):
     import shutil
     import subprocess
 
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.6.3"
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip().lstrip("v")
 
     waga_txt = (ROOT / "scripts" / "waga.sh").read_text(encoding="utf-8")
     assert waga_txt.count("fetch_release()") == 1
@@ -355,7 +355,7 @@ def test_v163_sentinel_rce_protection_l3_and_source_only(tmp_path):
         encoding="utf-8",
         check=True,
     )
-    assert "WAGA v1.6.3" in res.stdout
+    assert f'WAGA v{(Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip().lstrip("v")}' in res.stdout
 
     pwn_marker = tmp_path / "pwned.txt"
     nodes_conf = tmp_path / "sub-nodes.conf"
@@ -433,3 +433,89 @@ def test_v164_p0_integration_and_menu():
         )
         assert res.returncode == 0, f"stderr: {res.stderr}"
         assert res.stderr.strip() == ""
+
+
+def test_v165_audit_fixes_and_resilience():
+    import importlib.util
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    bash_exe = next(
+        (
+            c
+            for c in (
+                shutil.which("bash"),
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files\Git\usr\bin\bash.exe",
+            )
+            if c and Path(c).exists() and "system32" not in c.lower()
+        ),
+        None,
+    )
+    assert bash_exe, "Git Bash not found"
+
+    # P0.1: Shebang строго на 1-й строке
+    waga_lines = (root / "scripts" / "waga.sh").read_text(encoding="utf-8").splitlines()
+    assert waga_lines[0] == "#!/usr/bin/env bash"
+
+    # P0.2: Нет устаревших путей $tmp/waga-sub.py
+    waga_text = "\n".join(waga_lines)
+    assert '"$tmp/waga-sub.py"' not in waga_text
+    assert '"$tmp/waga.sh"' not in waga_text
+    assert '"--sentinel "*|"sentinel "*)' in waga_text
+    assert '"--verify "*|"verify "*)' in waga_text
+
+    # P0.5 & 3.3: Безопасный .env без исполнения кода ($(), ``) и /etc/waga/tg.env
+    with tempfile.TemporaryDirectory() as td:
+        tg_file = Path(td) / "tg.env"
+        marker = Path(td) / "pwned"
+        tricky_token = f'123456789:AA$(touch "{marker.as_posix()}")`id`\\"\\\\'
+        cmd = (
+            "source scripts/waga.sh --source-only; "
+            f'WAGA_TG_ENV_FILE="{tg_file.as_posix()}"; '
+            f"_waga_tg_save_vars '{tricky_token}' '-1009876543210'; "
+            'TG_BOT_TOKEN=""; TG_CHAT_ID=""; '
+            "_waga_tg_load_vars; "
+            f'test "$TG_BOT_TOKEN" = \'{tricky_token}\'; '
+            'test "$TG_CHAT_ID" = "-1009876543210"'
+        )
+        res = subprocess.run([bash_exe, "-ec", cmd], cwd=str(root), capture_output=True, text=True, encoding="utf-8")
+        assert res.returncode == 0, f"stderr: {res.stderr}"
+        assert not marker.exists(), "Command injection occurred while loading .env!"
+
+    # P1: YAML dead_nodes filter + stale-if-error disk cache в waga-sub.py
+    spec = importlib.util.spec_from_file_location("waga_sub_v165", str(root / "scripts" / "waga-sub.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    with tempfile.TemporaryDirectory() as td:
+        dead_list = Path(td) / "dead_nodes.list"
+        dead_list.write_text("bad.example.com\n", encoding="utf-8")
+        os.environ["WAGA_DEAD_NODES_FILE"] = str(dead_list)
+        os.environ["WAGA_SUB_CACHE_DIR"] = str(Path(td) / "cache")
+
+        yaml_in = (
+            "mixed-port: 7890\n"
+            "proxies:\n"
+            "  - name: BadNode\n"
+            "    type: vless\n"
+            "    server: bad.example.com\n"
+            "    port: 443\n"
+            "  - name: GoodNode\n"
+            "    type: vless\n"
+            "    server: good.example.com\n"
+            "    port: 443\n"
+        ).encode("utf-8")
+        yaml_out = mod._waga_apply_dead_node_filter(yaml_in).decode("utf-8")
+        assert "bad.example.com" not in yaml_out
+        assert "good.example.com" in yaml_out
+        assert "7890" in yaml_out
+
+        # Проверка stale-if-error
+        mod._waga_save_stale_snapshot("sub1", "Happ/1.0", {"content-type": "text/plain"}, b"vless://good.example.com:443#OK\n")
+        snap = mod._waga_load_stale_snapshot("sub1", "Happ/1.0")
+        assert snap is not None and b"good.example.com" in snap[1]

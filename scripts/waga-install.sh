@@ -1,5 +1,5 @@
-WAGA_RELEASE_LEGACY_PUBKEY="AAAAC3NzaC1lZDI1NTE5AAAAIIkTEyhu1783GyWx++i4Fh3/lppN4b7GtAOLEV3JdM1M"
 #!/usr/bin/env bash
+WAGA_RELEASE_LEGACY_PUBKEY="AAAAC3NzaC1lZDI1NTE5AAAAIIkTEyhu1783GyWx++i4Fh3/lppN4b7GtAOLEV3JdM1M"
 set -Eeuo pipefail
 [[ "${1:-}" == "--source-only" ]] && { return 0 2>/dev/null || exit 0; }
 

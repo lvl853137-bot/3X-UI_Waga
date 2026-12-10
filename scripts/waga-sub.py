@@ -12,6 +12,7 @@ _WAGA_REQ_SEM = _waga_thr.BoundedSemaphore(WAGA_MAX_CONCURRENT)
 
 # --- WAGA v1.5.7 P0 Hardening Helpers ---
 import ipaddress
+import tempfile as _waga_tempfile
 import time as _waga_time
 import urllib.error as _waga_urlerror
 import urllib.parse as _waga_urlparse
@@ -107,7 +108,7 @@ def _waga_fetch_geo_asset(
 
     opener = urllib.request.build_opener(_GeoTrustedRedirectHandler())
     req = urllib.request.Request(url, headers={"User-Agent": "WAGA-SubProxy/1.6"})
-    fd_tmp, tmp_path = tempfile.mkstemp(prefix=f".{os.path.basename(cache_path)}.", suffix=".tmp", dir=os.path.dirname(cache_path) or ".")
+    fd_tmp, tmp_path = _waga_tempfile.mkstemp(prefix=f".{os.path.basename(cache_path)}.", suffix=".tmp", dir=os.path.dirname(cache_path) or ".")
     os.close(fd_tmp)
     total = 0
     try:
@@ -708,7 +709,7 @@ def log(msg):
     print(msg, flush=True)
 
 
-def upstream(sub_id, ua, host, accept, prefix=None, extra_hdrs=None, max_bytes: int | None = None):
+def _waga_upstream_raw(sub_id, ua, host, accept, prefix=None, extra_hdrs=None, max_bytes: int | None = None):
     _eff_max_bytes = max_bytes if max_bytes is not None else (WAGA_MAX_AWG_BYTES if str(sub_id).endswith("-awg") else WAGA_MAX_SUB_BYTES)
     """GET к подписке 3X-UI. Возвращает (код, заголовки, тело) или (None, {}, b"")."""
     hdrs = {"User-Agent": ua, "Host": host, "Accept": accept or "*/*"}
@@ -1017,8 +1018,267 @@ import concurrent.futures as _waga_cf
 from http.server import ThreadingHTTPServer as _WagaThreadingHTTPServer
 
 
+
+# ==============================================================================
+# WAGA v1.6.5: In-Memory Cache + ETag/304 + Stale-If-Error Disk Cache + Active Probe
+# ==============================================================================
+import hashlib as _waga_hashlib
+import json as _waga_json
+import socket as _waga_sock
+import ssl as _waga_ssl
+import time as _waga_time
+
+_WAGA_MEM_CACHE_LOCK = _waga_thr.Lock()
+_WAGA_MEM_CACHE: dict[tuple[str, str, float], tuple[float, int, dict[str, str], bytes, str]] = {}
+_WAGA_MEM_CACHE_TTL = float(_waga_os.environ.get("WAGA_MEM_CACHE_TTL", "45"))
+_WAGA_STALE_TTL = float(_waga_os.environ.get("WAGA_STALE_TTL", "86400"))
+
+
+def _waga_stale_cache_dir() -> str:
+    d = _waga_os.environ.get("WAGA_SUB_CACHE_DIR", "/var/cache/waga-sub")
+    try:
+        _waga_os.makedirs(d, mode=0o700, exist_ok=True)
+        return d
+    except OSError:
+        fb = "/tmp/waga-sub-cache"
+        _waga_os.makedirs(fb, mode=0o700, exist_ok=True)
+        return fb
+
+
+def _waga_stale_key_path(sub_id: str, ua: str) -> str:
+    digest = _waga_hashlib.sha256(f"{sub_id}|{ua}".encode("utf-8", errors="ignore")).hexdigest()[:24]
+    return _waga_os.path.join(_waga_stale_cache_dir(), f"sub_{digest}.json")
+
+
+def _waga_save_stale_snapshot(sub_id: str, ua: str, headers: dict[str, str], body: bytes) -> None:
+    import base64 as _waga_b64
+
+    if not body:
+        return
+    path = _waga_stale_key_path(sub_id, ua)
+    payload = {
+        "ts": _waga_time.time(),
+        "headers": headers,
+        "body_b64": _waga_b64.b64encode(body).decode("ascii"),
+    }
+    try:
+        fd, tmp = _waga_tempfile.mkstemp(prefix=".sub_", suffix=".tmp", dir=_waga_os.path.dirname(path))
+        with _waga_os.fdopen(fd, "w", encoding="utf-8") as f:
+            _waga_json.dump(payload, f)
+        _waga_os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _waga_load_stale_snapshot(sub_id: str, ua: str) -> tuple[dict[str, str], bytes] | None:
+    import base64 as _waga_b64
+
+    path = _waga_stale_key_path(sub_id, ua)
+    if not _waga_os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            payload = _waga_json.load(f)
+        ts = float(payload.get("ts", 0))
+        if _waga_time.time() - ts > _WAGA_STALE_TTL:
+            return None
+        body = _waga_b64.b64decode(payload["body_b64"])
+        headers = dict(payload.get("headers") or {})
+        return headers, body
+    except Exception:
+        return None
+
+
+def _waga_dead_nodes_mtime() -> float:
+    dead_path = _waga_os.environ.get("WAGA_DEAD_NODES_FILE", "/etc/waga/dead_nodes.list")
+    try:
+        return _waga_os.path.getmtime(dead_path)
+    except OSError:
+        return 0.0
+
+
+def _waga_probe_tcp_tls_sni(host: str, port: int, sni: str = "", timeout: float = 4.0) -> bool:
+    """Проверяет TCP-доступность узла и (если задан SNI) TLS-рукопожатие."""
+    try:
+        with _waga_sock.create_connection((host, port), timeout=timeout) as raw_sock:
+            if sni:
+                ctx = _waga_ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = _waga_ssl.CERT_NONE
+                with ctx.wrap_socket(raw_sock, server_hostname=sni):
+                    return True
+            return True
+    except Exception:
+        return False
+
+
+def _waga_run_active_node_probe_once() -> None:
+    """Фоновая проверка внешних/каскадных узлов с обновлением dead_nodes.list."""
+    nodes_file = _waga_os.environ.get("WAGA_PROBE_NODES_FILE", "/etc/waga/probe_nodes.list")
+    if not _waga_os.path.isfile(nodes_file):
+        return
+    dead_file = _waga_os.environ.get("WAGA_DEAD_NODES_FILE", "/etc/waga/dead_nodes.list")
+    dead_hosts = _waga_load_dead_hosts_set()
+    changed = False
+
+    try:
+        with open(nodes_file, "r", encoding="utf-8", errors="ignore") as f:
+            entries = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
+    except OSError:
+        return
+
+    for entry in entries:
+        parts = [p.strip() for p in entry.split("|")]
+        if len(parts) < 2 or not parts[1].isdigit():
+            continue
+        host, port = parts[0], int(parts[1])
+        sni = parts[2] if len(parts) >= 3 and parts[2] not in ("tcp", "udp") else ""
+        ok = _waga_probe_tcp_tls_sni(host, port, sni=sni, timeout=4.0)
+        if not ok:
+            ok = _waga_probe_tcp_tls_sni(host, port, sni=sni, timeout=4.0)
+        h_low = host.lower()
+        if not ok and h_low not in dead_hosts:
+            dead_hosts.add(h_low)
+            changed = True
+        elif ok and h_low in dead_hosts:
+            dead_hosts.discard(h_low)
+            changed = True
+
+    if changed:
+        try:
+            _waga_os.makedirs(_waga_os.path.dirname(dead_file) or ".", exist_ok=True)
+            fd, tmp = _waga_tempfile.mkstemp(prefix=".dead_", suffix=".tmp", dir=_waga_os.path.dirname(dead_file) or ".")
+            with _waga_os.fdopen(fd, "w", encoding="utf-8") as f:
+                for h in sorted(dead_hosts):
+                    f.write(h + "\n")
+            _waga_os.replace(tmp, dead_file)
+        except Exception:
+            pass
+
+
+def _waga_start_probe_daemon() -> None:
+    if _waga_os.environ.get("WAGA_PROBE_ENABLED", "1") == "0":
+        return
+    interval = max(15.0, float(_waga_os.environ.get("WAGA_PROBE_INTERVAL", "60")))
+
+    def _loop() -> None:
+        while True:
+            _waga_run_active_node_probe_once()
+            _waga_time.sleep(interval)
+
+    t = _waga_thr.Thread(target=_loop, name="waga-node-prober", daemon=True)
+    t.start()
+
+
+def _waga_filter_clash_yaml_nodes(text: str, dead_hosts: set[str]) -> str | None:
+    """Фильтрует недоступные серверы в Clash/Mihomo YAML, сохраняя остальные секции."""
+    if not dead_hosts or "proxies:" not in text:
+        return None
+    try:
+        import yaml as _waga_yaml  # type: ignore
+
+        doc = _waga_yaml.safe_load(text)
+        if not isinstance(doc, dict) or not isinstance(doc.get("proxies"), list):
+            return None
+        orig_proxies = doc["proxies"]
+        kept = []
+        removed_names = set()
+        for item in orig_proxies:
+            if isinstance(item, dict):
+                srv = str(item.get("server", "")).strip().lower()
+                if srv and srv in dead_hosts:
+                    if item.get("name"):
+                        removed_names.add(str(item["name"]))
+                    continue
+            kept.append(item)
+        if not kept or len(kept) == len(orig_proxies):
+            return None
+        doc["proxies"] = kept
+        if removed_names and isinstance(doc.get("proxy-groups"), list):
+            for grp in doc["proxy-groups"]:
+                if isinstance(grp, dict) and isinstance(grp.get("proxies"), list):
+                    filtered_grp = [p for p in grp["proxies"] if str(p) not in removed_names]
+                    if filtered_grp:
+                        grp["proxies"] = filtered_grp
+        return _waga_yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
+    except ImportError:
+        # Fallback парсер блока proxies: без PyYAML
+        lines = text.splitlines()
+        out: list[str] = []
+        in_proxies = False
+        cur_item: list[str] = []
+        cur_dead = False
+        kept_count = 0
+        removed_count = 0
+
+        def flush_item() -> None:
+            nonlocal kept_count, removed_count
+            if not cur_item:
+                return
+            if cur_dead:
+                removed_count += 1
+            else:
+                kept_count += 1
+                out.extend(cur_item)
+
+        for ln in lines:
+            stripped = ln.strip()
+            if re.match(r"^proxies\s*:", ln):
+                in_proxies = True
+                out.append(ln)
+                continue
+            if in_proxies and ln and not ln[0].isspace() and not stripped.startswith("-"):
+                flush_item()
+                cur_item = []
+                cur_dead = False
+                in_proxies = False
+                out.append(ln)
+                continue
+            if in_proxies:
+                if re.match(r"^\s*-\s+", ln):
+                    flush_item()
+                    cur_item = [ln]
+                    cur_dead = False
+                    m_srv = re.search(r'\bserver\s*:\s*["\x27]?([^"\x27,}\s]+)', ln)
+                    if m_srv and m_srv.group(1).lower() in dead_hosts:
+                        cur_dead = True
+                else:
+                    cur_item.append(ln)
+                    m_srv = re.match(r'^\s*server\s*:\s*["\x27]?([^"\x27\s]+)', ln)
+                    if m_srv and m_srv.group(1).lower() in dead_hosts:
+                        cur_dead = True
+            else:
+                out.append(ln)
+        if in_proxies:
+            flush_item()
+        if removed_count > 0 and kept_count > 0:
+            return "\n".join(out) + "\n"
+        return None
+    except Exception:
+        return None
+
+
+def _waga_load_dead_hosts_set() -> set[str]:
+    dead_path = _waga_os.environ.get("WAGA_DEAD_NODES_FILE", "/etc/waga/dead_nodes.list")
+    if not _waga_os.path.isfile(dead_path):
+        return set()
+    hosts: set[str] = set()
+    try:
+        with open(dead_path, "r", encoding="utf-8", errors="ignore") as f:
+            for ln in f:
+                ln = ln.strip()
+                if not ln or ln.startswith("#"):
+                    continue
+                host = ln.split("|", 1)[0].strip().lower()
+                if host:
+                    hosts.add(host)
+    except OSError:
+        pass
+    return hosts
+
+
 def _waga_apply_dead_node_filter(raw_body: bytes) -> bytes:
-    """Фильтрует недоступные узлы из Sentinel dead_nodes.list с сохранением исходного ответа при пустом остатке."""
+    """Фильтрует недоступные узлы из dead_nodes.list (URI, Base64 URI и Clash/Mihomo YAML)."""
     import base64 as _waga_b64
 
     if not raw_body:
@@ -1032,6 +1292,15 @@ def _waga_apply_dead_node_filter(raw_body: bytes) -> bytes:
     if not stripped:
         return raw_body
 
+    dead_hosts = _waga_load_dead_hosts_set()
+
+    # 1. Проверка Clash / Mihomo YAML
+    if "proxies:" in text and "://" not in stripped.splitlines()[0]:
+        yaml_filtered = _waga_filter_clash_yaml_nodes(text, dead_hosts)
+        if yaml_filtered is not None:
+            return yaml_filtered.encode("utf-8")
+
+    # 2. Проверка Base64 или обычного URI-списка
     is_b64 = False
     if "://" not in stripped and "\n" not in stripped and "\r" not in stripped:
         try:
@@ -1040,6 +1309,11 @@ def _waga_apply_dead_node_filter(raw_body: bytes) -> bytes:
             if "://" in decoded:
                 text = decoded
                 is_b64 = True
+            elif "proxies:" in decoded:
+                yaml_filtered = _waga_filter_clash_yaml_nodes(decoded, dead_hosts)
+                if yaml_filtered is not None:
+                    return _waga_b64.b64encode(yaml_filtered.encode("utf-8"))
+                return raw_body
         except Exception:
             return raw_body
 
@@ -1048,10 +1322,13 @@ def _waga_apply_dead_node_filter(raw_body: bytes) -> bytes:
         return raw_body
 
     filter_fn = globals().get("_waga_filter_dead_nodes")
-    if not callable(filter_fn):
+    if callable(filter_fn):
+        filtered = filter_fn(lines)
+    elif dead_hosts:
+        filtered = [ln for ln in lines if not any(h in ln.lower() for h in dead_hosts)]
+    else:
         return raw_body
 
-    filtered = filter_fn(lines)
     if not filtered or filtered == lines:
         return raw_body
 
@@ -1069,18 +1346,81 @@ class _WagaBoundedThreadingHTTPServer(_WagaThreadingHTTPServer):
         super().__init__(server_address, RequestHandlerClass)
         workers = max_workers or max(4, int(_waga_os.environ.get("WAGA_MAX_HTTP_WORKERS", str(WAGA_MAX_CONCURRENT * 2))))
         self._executor = _waga_cf.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="waga-http")
+        self._conn_sem = _waga_thr.BoundedSemaphore(max(8, workers * 3))
 
     def process_request(self, request, client_address):
+        if not self._conn_sem.acquire(blocking=False):
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Retry-After: 5\r\n"
+                    b"Content-Length: 19\r\n"
+                    b"Connection: close\r\n\r\n"
+                    b"Service Unavailable"
+                )
+            except Exception:
+                pass
+            self.shutdown_request(request)
+            return
         try:
-            self._executor.submit(self.process_request_thread, request, client_address)
+            self._executor.submit(self._waga_run_request_guarded, request, client_address)
         except Exception:
+            self._conn_sem.release()
             self.shutdown_request(request)
 
+    def _waga_run_request_guarded(self, request, client_address):
+        try:
+            self.process_request_thread(request, client_address)
+        finally:
+            self._conn_sem.release()
     def server_close(self):
         try:
             super().server_close()
         finally:
             self._executor.shutdown(wait=False)
+
+
+def upstream(sub_id, ua, host, accept, prefix, extra_hdrs=None, **kwargs):
+    now = _waga_time.time()
+    dmtime = _waga_dead_nodes_mtime()
+    cache_key = (str(sub_id), str(ua or ""), dmtime)
+
+    with _WAGA_MEM_CACHE_LOCK:
+        cached = _WAGA_MEM_CACHE.get(cache_key)
+        if cached and (now - cached[0]) <= _WAGA_MEM_CACHE_TTL:
+            _, c_status, c_hdrs, c_body, c_etag = cached
+            hdrs_out = dict(c_hdrs)
+            hdrs_out["etag"] = c_etag
+            hdrs_out["x-cache"] = "HIT"
+            return c_status, hdrs_out, c_body
+
+    try:
+        status, hdrs, body = _waga_upstream_raw(sub_id, ua, host, accept, prefix, extra_hdrs, **kwargs)
+    except Exception:
+        status, hdrs, body = 502, {}, b""
+
+    if status == 200 and body:
+        filtered_body = _waga_apply_dead_node_filter(body)
+        etag = f'W/"{_waga_hashlib.sha256(filtered_body).hexdigest()[:16]}"'
+        hdrs_out = dict(hdrs)
+        hdrs_out["etag"] = etag
+        hdrs_out["x-cache"] = "MISS"
+        _waga_save_stale_snapshot(str(sub_id), str(ua or ""), hdrs_out, filtered_body)
+        with _WAGA_MEM_CACHE_LOCK:
+            _WAGA_MEM_CACHE[cache_key] = (now, 200, hdrs_out, filtered_body, etag)
+        return 200, hdrs_out, filtered_body
+
+    if status in (502, 503, 504):
+        stale = _waga_load_stale_snapshot(str(sub_id), str(ua or ""))
+        if stale is not None:
+            s_hdrs, s_body = stale
+            s_body = _waga_apply_dead_node_filter(s_body)
+            s_hdrs["x-cache"] = "STALE"
+            s_hdrs["etag"] = f'W/"{_waga_hashlib.sha256(s_body).hexdigest()[:16]}"'
+            return 200, s_hdrs, s_body
+
+    return status, hdrs, body
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "nginx"
@@ -1114,6 +1454,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def send_plain(self, code, text=""):
         body = text.encode()
+        inm = self.headers.get("If-None-Match", "").strip()
+        resp_etag = hdrs.get("etag", "") if "hdrs" in locals() and isinstance(hdrs, dict) else ""
+        if code == 200 and inm and resp_etag and inm == resp_etag:
+            self.send_response(304)
+            self.send_header("ETag", resp_etag)
+            self.send_header("X-Cache", hdrs.get("x-cache", "HIT"))
+            self.end_headers()
+            return
         self.send_response(code)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
