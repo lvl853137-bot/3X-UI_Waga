@@ -1,9 +1,9 @@
 <div align="center">
 
 <!-- Обложка проекта -->
-<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.6.6" width="920" style="border-radius: 14px;" />
+<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.6.7" width="920" style="border-radius: 14px;" />
 
-<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.6</code></h1>
+<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.7</code></h1>
 
 <p>
   <strong>Автоматизированный центр развёртывания, защиты и управления личным прокси-сервером</strong><br/>
@@ -21,7 +21,7 @@
 <p>
   <a href="#-установка-одной-командой">⚡ Установка</a> &nbsp;·&nbsp;
   <a href="#-ключевые-возможности-и-архитектура">🛡 Архитектура</a> &nbsp;·&nbsp;
-  <a href="#-что-нового-в-v166">✨ Релиз v1.6.6</a> &nbsp;·&nbsp;
+  <a href="#-что-нового-в-v167">✨ Релиз v1.6.7</a> &nbsp;·&nbsp;
   <a href="#-консольный-центр-управления-waga">🖥 Интерфейс CLI</a> &nbsp;·&nbsp;
   <a href="#-протоколы-по-умолчанию">🔌 Протоколы</a> &nbsp;·&nbsp;
   <a href="#-маршрутизация-happ-и-incy-по-умолчанию">🗺 Маршрутизация</a> &nbsp;·&nbsp;
@@ -100,56 +100,25 @@ bash <(curl -fsSL https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/do
 
 ---
 
-## ✨ Что нового в `v1.6.6`
+## ✨ Что нового в `v1.6.7`
 
-- **🛡 Patch 0027 — Отказоустойчивость и пул потоков `waga-sub.py`:**
-  - Исправлена обработка заголовков в `HardenedResponse.getheaders()`, добавлен безопасный fallback при недоступных узлах (`dead_nodes.list`) и строгий лимит параллельных HTTP-соединений (`_WagaBoundedThreadingHTTPServer`, `WAGA_SUB_MAX_WORKERS`) с возвратом `503` при перегрузке.
-- **🔐 Patch 0028 — Безопасное обновление и ротация ключей (`safe_update.sh` / `supply_chain.sh`):**
-  - Улучшена миграция и проверка подписей **OpenSSH Ed25519** при обновлении с предыдущих релизов (`WAGA_RELEASE_LEGACY_PUBKEY`), а верификация цепочки поставок расширена на **9 обязательных артефактов** (включая `tools/waga_bot.py`).
-- **📲 Patch 0029 — Шифрованные SQLite-бэкапы и Telegram-бот (`waga_bot.py`):**
-  - Добавлен CLI-режим онлайн-снимка SQLite и шифрования **AES-256-GCM** в `tools/backup_crypto.py`, усилена авторизация отправителей и безопасный выбор целевых служб при перезапуске из бота.
-- **🩺 Patch 0030 & 0031 — Режимы Sentinel, порог подтверждения и интеграционные тесты:**
-  - Добавлены режимы работы движка Sentinel, порог подтверждения сбоев перед перезапуском служб, обновления установщика `waga-install.sh` и набор интеграционных тестов `tests/test_v166_integration.py`.
-
-## ✨ Что нового в `v1.6.5`
-
-- **🔧 Patch 0023 & 0024 — CLI, обновление и ротация ключей:**
-  - Исправлен `shebang` (`#!/usr/bin/env bash` на 1-й строке), пути `$tmp/scripts/waga-sub.py` в `cmd_update()`, автоматическая ротация `/etc/waga/allowed_signers` между старым и новым Ed25519-ключом, а также добавлена команда самопроверки `waga --verify`.
-- **📲 Patch 0025 — Единый `/etc/waga/tg.env`, Sentinel UDP, Cooldown и `waga-bot`:**
-  - Безопасное чтение/запись `.env` без `source`, исправлен вызов `waga_sentinel_run` и CLI `--sentinel`, добавлены функциональные UDP-проверки (`host|port|udp`), антифлуд алертов (Cooldown + уведомление о восстановлении), двусторонний бот команд (`--bot`: `/status`, `/nodes`, `/backup`, `/restart`) и ежедневные зашифрованные бэкапы в Telegram (`--tg-backup`).
-- **🛡 Patch 0026 — Отказоустойчивость подписок (`waga-sub.py`):**
-  - Семафор входящих соединений (`503` при перегрузке), фильтрация недоступных узлов в Clash/Mihomo YAML, дисковый кэш `stale-if-error` (`X-Cache: STALE` при рестарте панели), `ETag` / `304 Not Modified` и фоновый TCP+TLS SNI пробинг узлов.
-
-## ✨ Что нового в `v1.6.4`
-
-- **📲 Интерактивное меню Telegram-бота и Sentinel (Раздел 4, пункт 14):**
-  - Настройка `TG_BOT_TOKEN` и `TG_CHAT_ID` с сохранением в `/etc/waga/waga.env` (`chmod 600`), отправка тестового сообщения, включение/отключение и ручной запуск диагностики Sentinel.
-- **🛡 Patch 0021 — защита движка подписок и GeoIP/GeoSite (`waga-sub.py`):**
-  - Ограничен пул рабочих потоков HTTP-сервера (`_WagaBoundedThreadingHTTPServer`), добавлены лимиты ответа для AWG (8 МБ) и `HTTPError`, подключена фильтрация недоступных узлов по `dead_nodes.list` и потокобезопасное обновление баз GeoIP/GeoSite (48 МБ).
-- **🔐 Patch 0022 — целостность обновлений и ротация ключей (Supply Chain):**
-  - Исправлен порядок аргументов `fetch_release` и пути установки при самообновлении, удалён повреждённый ключ подписи и добавлена поддержка ротации ключей (`WAGA_RELEASE_LEGACY_PUBKEY`).
-
-## ✨ Что нового в `v1.6.3`
-
-- **🛡 4-уровневый движок Sentinel (`L1–L4`) и поюнитный анти-луп:**
-  - **L1 (процессы):** контроль `x-ui`, `Xray`, `Nginx` и `waga-sub`.
-  - **L2 (сокеты):** активная проверка loopback-портов `Xray` и `waga-sub` (`127.0.0.1`).
-  - **L3 (внешние узлы и TLS/SNI):** мониторинг доступности узлов подписки (`dead_nodes.list`) и проверка внешнего TLS-хендшейка.
-  - **L4 (целостность до рестарта):** проверка `nginx -t` и `PRAGMA quick_check` базы `/etc/x-ui/x-ui.db` перед перезапуском — при повреждении конфига или БД авторестарт блокируется с отправкой тревоги в Telegram, а счётчики лимитов (`3 рестарта за 10 мин`) изолированы по каждой службе.
-- **🔐 Атомарные бэкапы SQLite + `AES-256-GCM` и верификация цепочки поставок:**
-  - Все резервные копии (включая Telegram-отправку в `modules/notify.sh`) переведены на атомарный снимок `sqlite3 .backup` и шифрование **AES-256-GCM** (`tools/backup_crypto.py`) с проверкой целостности архива; устаревший `aes-256-cbc` полностью удалён.
-  - Установщик `scripts/waga-install.sh`, `waga update` и GitHub Actions проверяют все 8 артефактов по `SHA256SUMS` и подписи **OpenSSH Ed25519** (`ssh-keygen -Y verify -n waga-release`).
-- **📲 Харденинг `waga-sub` и дисковый кэш GeoIP/GeoSite:**
-  - Ограничение размера входящих потоков (`MAX_RESPONSE_BYTES`), проверка `Content-Length`, строгий allowlist заголовков, монотонные таймауты и кэширование GeoIP/GeoSite на диске.
-- **🩺 Диагностика `waga doctor [--json]`, горячая замена SNI (`waga fix`) и мастер `waga user add`:**
-  - Проверка прав `600 root:root` на секреты, `PRAGMA integrity_check`, срока TLS-сертификата, терминальный QR (`waga qr <url>`), горячая ротация битых REALITY SNI и одноэкранное создание пользователей во всех активных инбаундах.
+- **📲 Изоляция кэша и фильтрация Clash/Mihomo YAML (`scripts/waga-sub.py`):**
+  - Ключи кэша в памяти и дисковых снимков `stale-if-error` теперь учитывают вариант запроса (`Host`, `Accept`, префикс маршрута и заголовки `X-HWID` / `X-Device-*` / `X-Ver-*`) с автоматической очисткой устаревших записей при обновлении `dead_nodes.list`.
+  - Добавлено каскадное удаление опустевших `proxy-groups` при фильтрации недоступных узлов в Clash/Mihomo YAML и устранена повторная фильтрация тела ответа.
+- **📦 Шифрованные бэкапы, Telegram-бот и Sentinel (`notify.sh`, `telegram_sentinel.sh`, `waga_bot.py`, `sentinel.sh`):**
+  - Вынесено создание онлайн-снимка `/etc/x-ui/x-ui.db` и зашифрованного архива **AES-256-GCM** (`/etc/waga`, `/etc/waga-sub`, `x-ui.db`) с нормализацией ключа `/etc/waga/backup.key` и автоочисткой старых копий.
+  - В `waga_bot.py` добавлена проверка кодов возврата `systemctl restart` для `x-ui` и `waga-sub` с выводом диагностики при ошибке.
+  - Уточнена обработка режимов Sentinel (`disabled` / `notify` / `automatic`), порога подтверждения сбоев (`WAGA_SENTINEL_FAIL_THRESHOLD`) и почасового лимита автовосстановлений (`WAGA_SENTINEL_MAX_HEALS_PER_HOUR`), добавлен `/var/lib/waga` в `ReadWritePaths` юнита и защита от перезаписи `dead_nodes.list` при отсутствии конфигурации узлов.
+- **🔐 Supply Chain, установщик и CI/CD (`supply_chain.sh`, `waga-install.sh`, `ci.yml`, `release.yml`, `release.ps1`):**
+  - Добавлена синхронизация `/etc/waga/allowed_signers` перед проверкой подписи **Ed25519** (`WAGA_SIG_ID`) и установка `tools/waga_bot.py` в `/usr/local/share/waga/tools/` при развёртывании.
+  - Проверка `shellcheck` в CI расширена на модули `scripts/lib/*.sh` и `scripts/modules/*.sh`, а манифест `SHA256SUMS` и `tools/release.ps1` синхронизированы по всем 9 артефактам.
 
 ---
 
 ## 🖥 Консольный центр управления `waga`
 
 <div align="center">
-  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="Консольное меню WAGA VPN v1.6.4 — Центр управления сервером" width="760" style="border-radius: 10px;" />
+  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="Консольное меню WAGA VPN v1.6.7 — Центр управления сервером" width="760" style="border-radius: 10px;" />
 </div>
 
 <br/>
@@ -186,7 +155,7 @@ bash <(curl -fsSL https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/do
 <a id="-маршрутизация-happ-и-incy-по-умолчанию"></a>
 ## 🗺 Маршрутизация Happ и Incy по умолчанию
 
-Сервис подписки **`waga-sub`** (с дисковым кэшированием правил `GeoIP` / `GeoSite` и защитой от медленных потоков в `v1.6.3`) автоматически определяет клиент по `User-Agent` / параметру запроса, формирует профиль под нужное ядро и передаёт в HTTP-заголовках `Routing` и `Routing-Enable: 1` готовую таблицу маршрутизации **RoscomVPN** для **Happ** и **Incy**:
+Сервис подписки **`waga-sub`** (с дисковым кэшированием правил `GeoIP` / `GeoSite` и защитой от медленных потоков) автоматически определяет клиент по `User-Agent` / параметру запроса, формирует профиль под нужное ядро и передаёт в HTTP-заголовках `Routing` и `Routing-Enable: 1` готовую таблицу маршрутизации **RoscomVPN** для **Happ** и **Incy**:
 
 | Клиент | Формат подписки (`data/routing.json`) | Поддержка транспортов и особенности профиля |
 | :--- | :--- | :--- |
@@ -283,7 +252,7 @@ waga sec cascade add mk 8443 138.124.252.98 443 both
 
 Команда автоматически создаёт systemd-службы `waga-cascade-<имя>-tcp.service` и `waga-cascade-<имя>-udp.service` и открывает нужные порты в `ufw`.
 
-### 2. Автопривязка инбаундов и автопереключение при сбое (`v1.6.3`)
+### 2. Автопривязка инбаундов и автопереключение при сбое
 
 ```bash
 # Предпросмотр изменений в базе 3X-UI без применения
