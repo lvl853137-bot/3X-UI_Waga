@@ -75,11 +75,14 @@ waga_verify_release_bundle() {
     return 1
   }
 
+  if declare -F _waga_sync_allowed_signers >/dev/null 2>&1; then
+    _waga_sync_allowed_signers /etc/waga/allowed_signers 2>/dev/null || true
+  fi
   local signers_tmp
   signers_tmp=$(mktemp /tmp/waga_signers.XXXXXX) || return 1
   waga_prepare_allowed_signers "$signers_tmp"
 
-  local signer_id="${WAGA_SIGNER_IDENTITY:-waga-release@3x-ui-waga}"
+  local signer_id="${WAGA_SIG_ID:-${WAGA_SIGNER_IDENTITY:-waga-release@3x-ui-waga}}"
   if ! ssh-keygen -Y verify -f "$signers_tmp" -I "$signer_id" -n "waga-release" -s "$sig_file" <"$sums_file" >/dev/null 2>&1; then
     rm -f "$signers_tmp"
     echo "SECURITY ERROR: Цифровая подпись Ed25519 SHA256SUMS.sig не прошла проверку!" >&2
@@ -116,6 +119,7 @@ waga_verify_release_bundle() {
 WAGA_PINNED_SIGNERS_LIST="${WAGA_PINNED_SIGNERS:-$WAGA_PINNED_SIGNERS_DEFAULT}"
 _waga_sync_allowed_signers() {
   local signers_dst="${1:-/etc/waga/allowed_signers}"
+  local sig_id="${WAGA_SIG_ID:-${WAGA_SIGNER_IDENTITY:-waga-release@3x-ui-waga}}"
   local dst_dir
   dst_dir="$(dirname "$signers_dst")"
   mkdir -p "$dst_dir" 2>/dev/null || true
@@ -125,11 +129,12 @@ _waga_sync_allowed_signers() {
   local leg_key="${WAGA_RELEASE_LEGACY_PUBKEY:-AAAAC3NzaC1lZDI1NTE5AAAAIIkTEyhu1783GyWx++i4Fh3/lppN4b7GtAOLEV3JdM1M}"
   local tmp_s
   tmp_s="$(mktemp "${signers_dst}.tmp.XXXXXX")"
-  [[ -f "$signers_dst" ]] && cp -f "$signers_dst" "$tmp_s"
 
-  grep -Fq "$cur_key" "$tmp_s" 2>/dev/null || printf 'waga-release ssh-ed25519 %s\n' "$cur_key" >> "$tmp_s"
+  printf '%s ssh-ed25519 %s
+' "$sig_id" "$cur_key" > "$tmp_s"
   if [[ -n "$leg_key" && "$leg_key" != "$cur_key" ]]; then
-    grep -Fq "$leg_key" "$tmp_s" 2>/dev/null || printf 'waga-release ssh-ed25519 %s\n' "$leg_key" >> "$tmp_s"
+    printf '%s ssh-ed25519 %s
+' "$sig_id" "$leg_key" >> "$tmp_s"
   fi
   chmod 644 "$tmp_s"
   mv -f "$tmp_s" "$signers_dst"

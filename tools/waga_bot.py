@@ -85,12 +85,19 @@ def handle_command(cmd: str) -> str:
             return "Все узлы активны (0 недоступных)."
         return "Недоступные узлы:\n" + "\n".join(f"- {d}" for d in dead)
     if c == "/restart":
-        subprocess.run(["systemctl", "restart", "x-ui"], capture_output=True, text=True)
+        errors = []
+        r1 = subprocess.run(["systemctl", "restart", "x-ui"], capture_output=True, text=True)
+        if r1.returncode != 0:
+            errors.append(f"x-ui rc={r1.returncode}: {(r1.stderr or r1.stdout).strip()}")
         if _svc_state("waga-sub") == "active":
-            subprocess.run(["systemctl", "restart", "waga-sub"], capture_output=True, text=True)
+            r2 = subprocess.run(["systemctl", "restart", "waga-sub"], capture_output=True, text=True)
+            if r2.returncode != 0:
+                errors.append(f"waga-sub rc={r2.returncode}: {(r2.stderr or r2.stdout).strip()}")
         xui = _svc_state("x-ui")
         sub = _svc_state("waga-sub")
-        return f"Перезапуск выполнен:\n- x-ui: {xui}\n- waga-sub: {sub}"
+        if errors:
+            return "Ошибка перезапуска:" + '\n' + '\n'.join(f"- {e}" for e in errors) + '\n' + f"Состояние: x-ui={xui}, waga-sub={sub}"
+        return f"Перезапуск выполнен:" + '\n' + f"- x-ui: {xui}" + '\n' + f"- waga-sub: {sub}"
     if c == "/backup":
         r = subprocess.run(["/usr/local/bin/waga", "--tg-backup"], capture_output=True, text=True, timeout=120)
         return r.stdout.strip() or r.stderr.strip() or ("Бэкап отправлен." if r.returncode == 0 else "Ошибка бэкапа.")

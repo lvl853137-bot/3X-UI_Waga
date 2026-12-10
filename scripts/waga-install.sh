@@ -21,6 +21,7 @@ MANDATORY_FILES=(
   "scripts/waga-sub.py"
   "tools/backup_crypto.py"
   "tools/core-compat.sh"
+  "tools/waga_bot.py"
   "data/domains.json"
   "data/routing.json"
 )
@@ -108,6 +109,8 @@ waga_install_deploy_from_dir() {
   install -m 644 "${src_dir}/data/routing.json" /usr/local/share/waga/routing.json
 
   local ver
+  install -m 755 "${src_dir}/tools/waga_bot.py" /usr/local/share/waga/tools/waga_bot.py
+  _waga_install_v166_extras "$src_dir"
   ver=$(tr -d ' \t\r\n' <"${src_dir}/VERSION")
   log "WAGA v${ver} успешно установлен и верифицирован (Ed25519 + SHA256SUMS)."
 }

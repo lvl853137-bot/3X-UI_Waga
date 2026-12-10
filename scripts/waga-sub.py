@@ -1051,17 +1051,31 @@ def _waga_stale_cache_dir() -> str:
         return fb
 
 
-def _waga_stale_key_path(sub_id: str, ua: str) -> str:
-    digest = _waga_hashlib.sha256(f"{sub_id}|{ua}".encode("utf-8", errors="ignore")).hexdigest()[:24]
+def _waga_request_variant_hash(host: str, accept: str, prefix: str, extra_hdrs: dict | None) -> str:
+    extra_norm = sorted((str(k).lower(), str(v)) for k, v in (extra_hdrs or {}).items())
+    raw = _waga_json.dumps(
+        {
+            "host": str(host or ""),
+            "accept": str(accept or ""),
+            "prefix": str(prefix or ""),
+            "extra": extra_norm,
+        },
+        sort_keys=True,
+    )
+    return _waga_hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _waga_stale_key_path(sub_id: str, ua: str, variant: str = "") -> str:
+    digest = _waga_hashlib.sha256(f"{sub_id}|{ua}|{variant}".encode("utf-8", errors="ignore")).hexdigest()[:24]
     return _waga_os.path.join(_waga_stale_cache_dir(), f"sub_{digest}.json")
 
 
-def _waga_save_stale_snapshot(sub_id: str, ua: str, headers: dict[str, str], body: bytes) -> None:
+def _waga_save_stale_snapshot(sub_id: str, ua: str, headers: dict[str, str], body: bytes, variant: str = "") -> None:
     import base64 as _waga_b64
 
     if not body:
         return
-    path = _waga_stale_key_path(sub_id, ua)
+    path = _waga_stale_key_path(sub_id, ua, variant)
     payload = {
         "ts": _waga_time.time(),
         "headers": headers,
@@ -1076,10 +1090,10 @@ def _waga_save_stale_snapshot(sub_id: str, ua: str, headers: dict[str, str], bod
         pass
 
 
-def _waga_load_stale_snapshot(sub_id: str, ua: str) -> tuple[dict[str, str], bytes] | None:
+def _waga_load_stale_snapshot(sub_id: str, ua: str, variant: str = "") -> tuple[dict[str, str], bytes] | None:
     import base64 as _waga_b64
 
-    path = _waga_stale_key_path(sub_id, ua)
+    path = _waga_stale_key_path(sub_id, ua, variant)
     if not _waga_os.path.isfile(path):
         return None
     try:
@@ -1201,11 +1215,34 @@ def _waga_filter_clash_yaml_nodes(text: str, dead_hosts: set[str]) -> str | None
             return None
         doc["proxies"] = kept
         if removed_names and isinstance(doc.get("proxy-groups"), list):
+            empty_groups: set[str] = set()
+            kept_groups = []
             for grp in doc["proxy-groups"]:
-                if isinstance(grp, dict) and isinstance(grp.get("proxies"), list):
-                    filtered_grp = [p for p in grp["proxies"] if str(p) not in removed_names]
+                if not isinstance(grp, dict) or not isinstance(grp.get("proxies"), list):
+                    kept_groups.append(grp)
+                    continue
+                filtered_grp = [p for p in grp["proxies"] if str(p) not in removed_names]
+                if filtered_grp:
+                    grp["proxies"] = filtered_grp
+                    kept_groups.append(grp)
+                elif grp.get("name"):
+                    empty_groups.add(str(grp["name"]))
+            while empty_groups:
+                newly_empty: set[str] = set()
+                next_groups = []
+                for grp in kept_groups:
+                    if not isinstance(grp, dict) or not isinstance(grp.get("proxies"), list):
+                        next_groups.append(grp)
+                        continue
+                    filtered_grp = [p for p in grp["proxies"] if str(p) not in empty_groups]
                     if filtered_grp:
                         grp["proxies"] = filtered_grp
+                        next_groups.append(grp)
+                    elif grp.get("name"):
+                        newly_empty.add(str(grp["name"]))
+                kept_groups = next_groups
+                empty_groups = newly_empty
+            doc["proxy-groups"] = kept_groups
         return _waga_yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
     except ImportError:
         # Fallback парсер блока proxies: без PyYAML
@@ -1389,11 +1426,15 @@ class _WagaBoundedThreadingHTTPServer(_WagaThreadingHTTPServer):
 def upstream(sub_id, ua, host, accept, prefix, extra_hdrs=None, **kwargs):
     now = _waga_time.time()
     dmtime = _waga_dead_nodes_mtime()
-    cache_key = (str(sub_id), str(ua or ""), dmtime)
+    variant = _waga_request_variant_hash(host, accept, prefix, extra_hdrs)
+    cache_key = (str(sub_id), str(ua or ""), variant, dmtime)
 
     with _WAGA_MEM_CACHE_LOCK:
+        expired = [k for k, v in _WAGA_MEM_CACHE.items() if (now - v[0]) > _WAGA_MEM_CACHE_TTL or k[3] != dmtime]
+        for k in expired:
+            _WAGA_MEM_CACHE.pop(k, None)
         cached = _WAGA_MEM_CACHE.get(cache_key)
-        if cached and (now - cached[0]) <= _WAGA_MEM_CACHE_TTL:
+        if cached:
             _, c_status, c_hdrs, c_body, c_etag = cached
             hdrs_out = dict(c_hdrs)
             hdrs_out["etag"] = c_etag
@@ -1411,13 +1452,13 @@ def upstream(sub_id, ua, host, accept, prefix, extra_hdrs=None, **kwargs):
         hdrs_out = dict(hdrs)
         hdrs_out["etag"] = etag
         hdrs_out["x-cache"] = "MISS"
-        _waga_save_stale_snapshot(str(sub_id), str(ua or ""), hdrs_out, filtered_body)
+        _waga_save_stale_snapshot(str(sub_id), str(ua or ""), hdrs_out, filtered_body, variant)
         with _WAGA_MEM_CACHE_LOCK:
             _WAGA_MEM_CACHE[cache_key] = (now, 200, hdrs_out, filtered_body, etag)
         return 200, hdrs_out, filtered_body
 
     if status in (502, 503, 504):
-        stale = _waga_load_stale_snapshot(str(sub_id), str(ua or ""))
+        stale = _waga_load_stale_snapshot(str(sub_id), str(ua or ""), variant)
         if stale is not None:
             s_hdrs, s_body = stale
             s_body = _waga_apply_dead_node_filter(s_body)
@@ -1519,8 +1560,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         accept = self.headers.get("Accept", "")
         extra_hdrs = {k: v for k, v in self.headers.items() if k.lower().startswith(("x-hwid", "x-device-", "x-ver-"))}
         code, headers, body = upstream(sub_id, upstream_ua(ua), host, accept, prefix, extra_hdrs)
-        if code == 200 and body:
-            body = _waga_apply_dead_node_filter(body)
         if code is None:
             return self.send_html_error(502)
 

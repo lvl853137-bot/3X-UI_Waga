@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [string]$Version,
     [switch]$Push
@@ -30,18 +30,18 @@ $buildCmd = @(
 $buildCmd | & $bashExe -e
 if ($LASTEXITCODE -ne 0) { throw "Ошибка воспроизводимой сборки или bash -n" }
 
-python -m pytest -v tests/
-if ($LASTEXITCODE -ne 0) { throw "Тесты pytest не пройдены" }
-
 $pySums = @(
     'import hashlib',
     'from pathlib import Path',
-    'mandatory = ["VERSION", "scripts/waga.sh", "scripts/waga-install.sh", "scripts/waga-sub.py", "tools/backup_crypto.py", "tools/core-compat.sh", "data/domains.json", "data/routing.json"]',
+    'mandatory = ["VERSION", "scripts/waga.sh", "scripts/waga-install.sh", "scripts/waga-sub.py", "tools/backup_crypto.py", "tools/core-compat.sh", "tools/waga_bot.py", "data/domains.json", "data/routing.json"]',
     'lines = [f"{hashlib.sha256(Path(p).read_bytes()).hexdigest()}  {p}" for p in sorted(mandatory)]',
     'Path("SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")'
 ) -join "`n"
 $pySums | python -
 if ($LASTEXITCODE -ne 0) { throw "Ошибка генерации SHA256SUMS" }
+
+python -m pytest -v tests/
+if ($LASTEXITCODE -ne 0) { throw "Тесты pytest не пройдены" }
 
 $privKey = Join-Path $env:USERPROFILE ".ssh\waga_release_ed25519"
 $pubKey  = Join-Path $env:USERPROFILE ".ssh\waga_release_ed25519.pub"

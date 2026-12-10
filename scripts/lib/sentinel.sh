@@ -82,7 +82,7 @@ _waga_sentinel_update_sub_nodes() {
   local tmp_dead="${dead_file}.tmp.$$"
   : >"$tmp_dead"
   if [[ ! -f "$WAGA_SUB_NODES_CONF" ]]; then
-    mv -f "$tmp_dead" "$dead_file"
+    rm -f "$tmp_dead"
     return 0
   fi
   local host port label
@@ -161,7 +161,7 @@ _waga_sentinel_heal_unit() {
 }
 
 waga_sentinel_run() {
-  local mode="${1:-check}"
+  local mode="${1:-${WAGA_SENTINEL_ACTION:-check}}"
   local lock_dir="/run/lock"
   [[ -w "$lock_dir" ]] || lock_dir="/tmp"
   local lock_file="${lock_dir}/waga-sentinel.lock"

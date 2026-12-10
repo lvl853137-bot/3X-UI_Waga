@@ -79,6 +79,68 @@ waga_tg_send_document_safe() {
   return 0
 }
 
+_waga_normalize_backup_key() {
+  local key_file="${1:-${WAGA_BACKUP_KEY_FILE:-/etc/waga/backup.key}}"
+  [[ -f "$key_file" ]] || return 1
+  local raw
+  raw="$(tr -d '\r\n' < "$key_file")"
+  raw="${raw#BACKUP_PASS=}"
+  raw="${raw#\"}"
+  raw="${raw%\"}"
+  raw="${raw#\'}"
+  raw="${raw%\'}"
+  [[ -n "$raw" ]] || return 1
+  printf '%s' "$raw"
+}
+
+_waga_create_encrypted_backup_archive() {
+  local out_dir="${1:-/var/backups/waga}"
+  local key_file="${2:-${WAGA_BACKUP_KEY_FILE:-/etc/waga/backup.key}}"
+  mkdir -p "$out_dir" 2>/dev/null || return 1
+  chmod 700 "$out_dir" 2>/dev/null || true
+
+  local pass
+  pass="$(_waga_normalize_backup_key "$key_file")" || return 1
+
+  local stage ts raw_tar enc_file
+  stage="$(mktemp -d "${out_dir}/.stage.XXXXXX")" || return 1
+  ts="$(date +%Y%m%d-%H%M%S)"
+  raw_tar="${stage}/waga-backup-${ts}.tar.gz"
+  enc_file="${out_dir}/waga-backup-${ts}.tar.gz.enc"
+
+  if [[ -f /etc/x-ui/x-ui.db ]]; then
+    python3 -c '
+import sqlite3, sys
+src = sqlite3.connect("/etc/x-ui/x-ui.db", timeout=15.0)
+dst = sqlite3.connect(sys.argv[1])
+try:
+    src.backup(dst)
+finally:
+    dst.close()
+    src.close()
+' "${stage}/x-ui.db" 2>/dev/null || cp -f /etc/x-ui/x-ui.db "${stage}/x-ui.db"
+  fi
+
+  [[ -d /etc/waga ]] && cp -a /etc/waga "${stage}/etc-waga"
+  [[ -d /etc/waga-sub ]] && cp -a /etc/waga-sub "${stage}/etc-waga-sub"
+
+  tar -czf "$raw_tar" -C "$stage" . || { rm -rf "$stage"; return 1; }
+  WAGA_BACKUP_KEY_FILE="$key_file" waga_sec_tg_backup_safe "$raw_tar" "$enc_file" || { rm -rf "$stage"; return 1; }
+  rm -rf "$stage"
+
+  local keep_days="${BACKUP_RETENTION_DAYS:-14}"
+  find "$out_dir" -maxdepth 1 -type f -name 'waga-backup-*.enc' -mtime "+${keep_days}" -delete 2>/dev/null || true
+  printf '%s\n' "$enc_file"
+}
+
+_waga_tg_backup() {
+  local chat_id="${1:-}"
+  local token="${2:-}"
+  [[ -n "$chat_id" ]] && export TG_CHAT_ID="$chat_id"
+  [[ -n "$token" ]] && export TG_BOT_TOKEN="$token"
+  _waga_create_encrypted_backup_archive /var/backups/waga "${WAGA_BACKUP_KEY_FILE:-/etc/waga/backup.key}" >/dev/null
+}
+
 waga_sec_tg_backup_safe() {
   local src_tar="$1"
   local out_enc="$2"
