@@ -1,7 +1,7 @@
 <div align="center">
 
 <!-- Обложка проекта -->
-<img src="images/banner.webp" alt="3X-UI WAGA · Защищённая панель управления прокси v1.6.7" width="920" style="border-radius: 14px;" />
+<img src="images/banner.webp" alt="Дядя Вова VPN WAGA · Защищённая панель управления прокси v1.6.7" width="920" style="border-radius: 14px;" />
 
 <h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.7</code></h1>
 
