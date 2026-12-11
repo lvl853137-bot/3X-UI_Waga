@@ -252,10 +252,10 @@ bash <(curl -fsSL https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/do
 waga sec cascade add <имя> <порт_на_входе> <IP_выхода> <порт_на_выходе> [both|tcp|udp]
 ```
 
-Пример проброса портов `8443` (TCP и UDP) с входного сервера на выходной узел `138.124.252.98:443`:
+Пример проброса портов `8443` (TCP и UDP) с входного сервера на выходной узел `203.0.113.10:443`:
 
 ```bash
-waga sec cascade add mk 8443 138.124.252.98 443 both
+waga sec cascade add mk 8443 203.0.113.10 443 both
 ```
 
 Команда автоматически создаёт systemd-службы `waga-cascade-<имя>-tcp.service` и `waga-cascade-<имя>-udp.service` и открывает нужные порты в `ufw`.
