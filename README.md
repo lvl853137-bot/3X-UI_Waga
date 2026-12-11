@@ -86,7 +86,7 @@
 ```bash
 BASE="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main"
 curl -fsSLO "$BASE/scripts/waga-install.sh" -fsSLO "$BASE/SHA256SUMS" -fsSLO "$BASE/SHA256SUMS.sig"
-sha256sum -c --ignore-missing SHA256SUMS && sudo bash waga-install.sh
+awk '$2=="scripts/waga-install.sh"{print $1"  waga-install.sh"}' SHA256SUMS | sha256sum -c - && sudo bash waga-install.sh
 ```
 
 ### 2. Быстрый запуск одной командой

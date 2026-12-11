@@ -2505,7 +2505,7 @@ waga_install_prepare_verified_stage() {
   stage_dir=$(mktemp -d /tmp/waga-install.XXXXXX)
   mkdir -p "${stage_dir}/scripts" "${stage_dir}/tools" "${stage_dir}/data"
   curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${WAGA_RAW_BASE}/SHA256SUMS" -o "${stage_dir}/SHA256SUMS"
-  curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${WAGA_RAW_BASE}/SHA256SUMS.sig" -o "${stage_dir}/SHA256SUMS.sig"
+  curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "${WAGA_RAW_BASE}/SHA256SUMS.sig" -o "${stage_dir}/SHA256SUMS.sig" || curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 "https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/download/SHA256SUMS.sig" -o "${stage_dir}/SHA256SUMS.sig"
 
   local rel base_name
   for rel in "${WAGA_MANDATORY_FILES[@]}"; do
