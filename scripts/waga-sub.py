@@ -1662,6 +1662,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
 
 
+def _waga_apply_dead_node_filter(payload: bytes) -> bytes:
+    # WAGA_ALL_NODES_DEAD_FALLBACK_V166: никогда не отдаём пустую подписку, если упали все узлы
+    filtered = _waga_apply_dead_node_filter_inner(payload)
+    if not filtered or not filtered.strip():
+        return payload
+    try:
+        txt = filtered.decode("utf-8", errors="ignore").strip()
+        if "proxies:" in txt:
+            has_proxy = any(ln.lstrip().startswith("- name:") or ln.lstrip().startswith("- {") for ln in txt.splitlines())
+            if not has_proxy:
+                return payload
+    except Exception:
+        pass
+    return filtered
+
+
 if __name__ == "__main__":
     class Server(_WagaBoundedThreadingHTTPServer):
         def __init__(self, server_address, RequestHandlerClass):
@@ -1672,7 +1688,10 @@ if __name__ == "__main__":
         ssl_ctx = None
 
         def handle_error(self, request, client_address):  # обрывы TLS от сканеров – не ошибка
-            pass
+            import sys as _sys
+            exc = _sys.exc_info()[1]
+            if exc is not None and not isinstance(exc, (ssl.SSLError, ConnectionError, socket.timeout, OSError)):
+                log(f"handler error: {type(exc).__name__}: {exc}")
         address_family = socket.AF_INET6 if ":" in CONF.get("listen", "") else socket.AF_INET
 
 
@@ -1781,17 +1800,3 @@ if __name__ == "__main__":
 
     if __name__ == "__main__":
         main()
-def _waga_apply_dead_node_filter(payload: bytes) -> bytes:
-    # WAGA_ALL_NODES_DEAD_FALLBACK_V166: никогда не отдаём пустую подписку, если упали все узлы
-    filtered = _waga_apply_dead_node_filter_inner(payload)
-    if not filtered or not filtered.strip():
-        return payload
-    try:
-        txt = filtered.decode("utf-8", errors="ignore").strip()
-        if "proxies:" in txt:
-            has_proxy = any(ln.lstrip().startswith("- name:") or ln.lstrip().startswith("- {") for ln in txt.splitlines())
-            if not has_proxy:
-                return payload
-    except Exception:
-        pass
-    return filtered

@@ -330,3 +330,10 @@ rules:
   - MATCH,Main-Select
 """
     assert sub._waga_filter_clash_yaml_nodes(yaml_dangling_rule, {"dead.example.com"}) is None
+
+
+def test_0041_waga_sub_helpers_defined_before_main_guard():
+    src = (ROOT / "scripts" / "waga-sub.py").read_text(encoding="utf-8")
+    idx_main = src.index('if __name__ == "__main__":')
+    idx_fn = src.index("def _waga_apply_dead_node_filter(")
+    assert idx_fn < idx_main, "_waga_apply_dead_node_filter must be defined before __main__ guard"

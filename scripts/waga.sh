@@ -49,7 +49,7 @@ _waga_render_main_menu() {
 # [v1.6.3] deferred --source-only exit until EOF after all functions are loaded
 export LC_ALL=C.UTF-8  # ширина колонок по символам, а не байтам
 
-WAGA_VERSION="1.6.9"
+WAGA_VERSION="1.6.10"
 
 # >>> WAGA_VERIFIED_RELEASE_V163_START >>>
 WAGA_SIG_NS="waga-release"
@@ -7467,7 +7467,11 @@ waga_sentinel_run() {
   fi
 
   if (( sub_proc == 1 )); then
-    local sub_port="${WAGA_SUB_PORT:-8843}"
+    local sub_port="${WAGA_SUB_PORT:-}"
+    if [[ -z "$sub_port" && -r /etc/waga-sub/config.json ]]; then
+      sub_port=$(jq -r '.port // empty' /etc/waga-sub/config.json 2>/dev/null || true)
+    fi
+    sub_port="${sub_port:-8843}"
     if ! _waga_sentinel_probe_local "$sub_port"; then
       issues+=("waga-sub_tcp_port_${sub_port}_unresponsive")
       l2_tcp_ok=0
