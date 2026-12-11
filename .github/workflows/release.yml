@@ -1,0 +1,80 @@
+name: Release & Sign
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y shellcheck bats
+          python -m pip install -q pytest cryptography pyyaml
+
+      - name: Build single-file CLI & run full verification suite
+        run: |
+          bash tools/build-waga.sh
+          test "$(head -n 1 scripts/waga.sh)" = "#!/usr/bin/env bash"
+          find scripts tools -name '*.sh' -exec bash -n {} +
+          shellcheck -S error scripts/waga.sh scripts/waga-install.sh scripts/lib/*.sh scripts/modules/*.sh tools/core-compat.sh
+          bats tests/*.bats
+          python -m compileall -q scripts/ tools/ tests/
+          PYTHONDONTWRITEBYTECODE=1 pytest -v tests/
+
+      - name: Generate SHA256SUMS
+        run: |
+          rm -f SHA256SUMS SHA256SUMS.sig
+          {
+            for f in VERSION scripts/waga.sh scripts/waga-install.sh scripts/waga-sub.py tools/backup_crypto.py tools/core-compat.sh tools/waga_bot.py data/domains.json data/routing.json; do
+              sha256sum "$f"
+            done
+          } | LC_ALL=C sort -k2,2 > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Sign SHA256SUMS with OpenSSH Ed25519 (ssh-keygen -Y sign)
+        env:
+          WAGA_SIGNING_KEY: ${{ secrets.WAGA_SIGNING_KEY }}
+        run: |
+          printf '%s\n' "$WAGA_SIGNING_KEY" | tr -d '\r' > /tmp/waga_sign_ed25519
+          chmod 600 /tmp/waga_sign_ed25519
+          EXPECTED_PUB="AAAAC3NzaC1lZDI1NTE5AAAAIL6jsWEgFSMHuBif6GO/eYR1b5X3rdw7y5dPh3FQV2CV"
+          ACTUAL_PUB=$(ssh-keygen -y -f /tmp/waga_sign_ed25519 | awk '{print $2}')
+          if [[ "$ACTUAL_PUB" != "$EXPECTED_PUB" ]]; then
+            rm -f /tmp/waga_sign_ed25519
+            echo "ERROR: WAGA_SIGNING_KEY does not match pinned key ${EXPECTED_PUB}" >&2
+            exit 1
+          fi
+          ssh-keygen -Y sign -f /tmp/waga_sign_ed25519 -n waga-release SHA256SUMS
+          rm -f /tmp/waga_sign_ed25519
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            SHA256SUMS
+            SHA256SUMS.sig
+            VERSION
+            scripts/waga.sh
+            scripts/waga-install.sh
+            scripts/waga-sub.py
+            tools/backup_crypto.py
+            tools/core-compat.sh
+            tools/waga_bot.py
+            data/domains.json
+            data/routing.json

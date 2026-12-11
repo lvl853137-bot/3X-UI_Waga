@@ -1,0 +1,13 @@
+{
+  "version": "1.5.5",
+  "clients": {
+    "happ": { "format": "uri-list", "supports_xhttp": true, "supports_hy2": true },
+    "incy": { "format": "uri-list", "supports_xhttp": true, "supports_hy2": true },
+    "mihomo": { "format": "clash-yaml", "dns_fake_ip": true },
+    "sing-box": { "format": "singbox-json", "tun_mtu": 1400 }
+  },
+  "default_rules": [
+    { "match": "ai_services", "outbound": "proxy-ai" },
+    { "match": "ru_direct", "outbound": "direct" }
+  ]
+}
