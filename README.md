@@ -1,9 +1,9 @@
 <div align="center">
 
 <!-- Обложка проекта -->
-<img src="images/banner.webp" alt="Дядя Вова VPN WAGA · Защищённая панель управления прокси v1.6.9" width="920" style="border-radius: 14px;" />
+<img src="images/banner.webp" alt="Дядя Вова VPN WAGA · Защищённая панель управления прокси v1.6.10" width="920" style="border-radius: 14px;" />
 
-<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.9</code></h1>
+<h1>🚀 WAGA · Дядя Вова VPN <code>v1.6.10</code></h1>
 
 <p>
   <strong>Автоматизированный центр развёртывания, защиты и управления личным прокси-сервером</strong><br/>
@@ -21,7 +21,7 @@
 <p>
   <a href="#-установка-одной-командой">⚡ Установка</a> &nbsp;·&nbsp;
   <a href="#-ключевые-возможности-и-архитектура">🛡 Архитектура</a> &nbsp;·&nbsp;
-  <a href="#-что-нового-в-v169">✨ Релиз v1.6.9</a> &nbsp;·&nbsp;
+  <a href="#-что-нового-в-v1610">✨ Релиз v1.6.10</a> &nbsp;·&nbsp;
   <a href="#-консольный-центр-управления-waga">🖥 Интерфейс CLI</a> &nbsp;·&nbsp;
   <a href="#-протоколы-по-умолчанию">🔌 Протоколы</a> &nbsp;·&nbsp;
   <a href="#-маршрутизация-happ-и-incy-по-умолчанию">🗺 Маршрутизация</a> &nbsp;·&nbsp;
@@ -100,7 +100,14 @@ bash <(curl -fsSL https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/do
 
 ---
 
-## ✨ Что нового в `v1.6.9`
+## ✨ Что нового в `v1.6.10`
+
+- **📲 Исправление запуска обработчика подписок (`scripts/waga-sub.py`):**
+  - Вспомогательные функции фильтрации недоступных нод (`_waga_load_dead_nodes`, `_waga_filter_dead_nodes`) перенесены выше точки входа `if __name__ == "__main__":`, что устранило `NameError` при обработке запросов подписки (`HTTP 502` / обрыв соединения) и предотвратило откат `waga-sub` при `waga update`.
+- **🩺 Чтение фактического порта `waga-sub` из конфигурации (`scripts/lib/sentinel.sh`, `scripts/waga.sh`):**
+  - В `waga doctor` и Sentinel локальный порт проверки сервиса подписок считывается напрямую из `/etc/waga-sub/config.json` вместо фиксированного `8843`, устраняя ложные предупреждения при нестандартном порте.
+- **🧪 Регрессионный тест структуры модуля (`tests/test_v169_hardening.py`):**
+  - Добавлен тест `test_0041_waga_sub_helpers_defined_before_main_guard` (всего **29 автоматических тестов** `pytest`), контролирующий определение всех хелперов до блока `__main__`.
 
 - **🔐 Атомарное обновление всех 9 компонентов и ротация ключей (`scripts/waga.sh`, `supply_chain.sh`):**
   - `waga update` атомарно разворачивает и проверяет по `SHA256SUMS` и версии все 9 файлов релиза (`waga.sh`, `waga-install.sh`, `waga-sub.py`, `backup_crypto.py`, `core-compat.sh`, `waga_bot.py`, `domains.json`, `routing.json`, `VERSION`) с автоматическим откатом при любом сбое.
@@ -112,14 +119,14 @@ bash <(curl -fsSL https://github.com/lvl853137-bot/3X-UI_Waga/releases/latest/do
   - Команда `waga sec tg-backup` переведена на единый конфиг `/etc/waga/tg.env` и юнит `waga-tg-backup.{service,timer}` с запретом передачи `TG_BOT_TOKEN` через аргументы CLI (защита `history` и `ps`); добавлен Python `sqlite3` fallback для `PRAGMA integrity_check`.
   - В `waga-sub.py` внедрён ограниченный пул потоков HTTP-сервера (`_WagaBoundedThreadingHTTPServer`), изоляция кэша по варианту запроса (`Host`/`Accept`/заголовкам клиента) и проверка ссылочной целостности `proxy-groups` и `rules` при фильтрации Clash/Mihomo YAML.
 - **🧪 Усиленный CI/CD и регрессионное тестирование (`ci.yml`, `release.yml`, `tests/`):**
-  - В пайплайнах проверки и подписания релиза включены обязательные проверки `shellcheck`, `bats` и `pytest` (28 автоматических тестов безопасности и интеграции).
+  - В пайплайнах проверки и подписания релиза включены обязательные проверки `shellcheck`, `bats` и `pytest` (29 автоматических тестов безопасности и интеграции).
 
 ---
 
 ## 🖥 Консольный центр управления `waga`
 
 <div align="center">
-  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="Консольное меню WAGA VPN v1.6.9 — Центр управления сервером" width="760" style="border-radius: 10px;" />
+  <img src="https://raw.githubusercontent.com/lvl853137-bot/3X-UI_Waga/main/images/waga-menu.png" alt="Консольное меню WAGA VPN v1.6.10 — Центр управления сервером" width="760" style="border-radius: 10px;" />
 </div>
 
 <br/>
